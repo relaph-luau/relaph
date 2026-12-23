@@ -163,7 +163,7 @@ local function rv()
 end
 
 local cpool = {}
-local cpoolN = 0
+local cpoolN = {}
 
 local nprotos = rv()
 local mainId = rv()
@@ -198,32 +198,37 @@ for pi = 1, nprotos do
     rawcode[j] = bytes[pos]
     pos = pos + 1
   end
+  local codeChk = rv()
   local nconst = rv()
   local consts = {}
   local ctag, cstart, clen = {}, {}, {}
   for j = 1, nconst do
     local tag = rv()
     ctag[j] = tag
-    if tag == 1 then
-      local len = rv()
-      cstart[j] = cpoolN + 1
-      clen[j] = len
-      for q = 1, len do
-        cpoolN = cpoolN + 1
-        cpool[cpoolN] = (bytes[pos] + ((cpoolN * 37 + seed) % 256)) % 256
-        pos = pos + 1
+    if tag == 1 or tag == 2 then
+      local pool = rv()
+      local cp = cpool[pool]
+      if not cp then
+        cp = {}
+        cpool[pool] = cp
+        cpoolN[pool] = 0
       end
-    elseif tag == 2 then
-      cstart[j] = cpoolN + 1
-      clen[j] = 8
-      for q = 1, 8 do
-        cpoolN = cpoolN + 1
-        cpool[cpoolN] = (bytes[pos] + ((cpoolN * 37 + seed) % 256)) % 256
+      local startPos = cpoolN[pool] + 1
+      cstart[j] = pool * 16777216 + startPos
+      if tag == 1 then
+        clen[j] = rv()
+      else
+        clen[j] = 8
+      end
+      for q = 1, clen[j] do
+        cpoolN[pool] = cpoolN[pool] + 1
+        local pp = cpoolN[pool]
+        cp[pp] = (bytes[pos] + ((pp * 37 + pool * 53 + seed) % 256)) % 256
         pos = pos + 1
       end
     end
   end
-  protos[pi] = {maxLocals, isVararg, ups, {}, consts, nparams, vmId, flat, entry, btab, ctag, cstart, clen, slotOffset, rawcode, pid}
+  protos[pi] = {maxLocals, isVararg, ups, {}, consts, nparams, vmId, flat, entry, btab, ctag, cstart, clen, slotOffset, rawcode, pid, codeChk}
   PBYID[pid] = pi
 end
 
@@ -236,6 +241,11 @@ local function DECODE(pr)
   local vmId = pr[7]
   local ac = ACOUNT[vmId + 1]
   local len = #raw
+  local hh = fnid % 4294967296
+  for q = 1, len do
+    hh = (hh * 33 + raw[q]) % 4294967296
+  end
+  if hh ~= pr[17] then ERR("integrity check failed") end
   local cpos = 1
   local ci = 0
   local code = {}
@@ -271,20 +281,26 @@ local function GETC(pr, k)
   local v
   if tag == 1 then
     local st = pr[12][k]
+    local pool = st // 16777216
+    local off = st % 16777216
+    local cp = cpool[pool]
     local ln = pr[13][k]
     local parts = {}
     for q = 1, ln do
-      local p = st + q - 1
-      local bb = (cpool[p] - ((p * 37 + seed) % 256)) % 256
+      local p = off + q - 1
+      local bb = (cp[p] - ((p * 37 + pool * 53 + seed) % 256)) % 256
       parts[q] = CH[bb + 1]
     end
     v = join(parts, ln)
   elseif tag == 2 then
     local st = pr[12][k]
+    local pool = st // 16777216
+    local off = st % 16777216
+    local cp = cpool[pool]
     local bs = {}
     for q = 1, 8 do
-      local p = st + q - 1
-      bs[q] = (cpool[p] - ((p * 37 + seed) % 256)) % 256
+      local p = off + q - 1
+      bs[q] = (cp[p] - ((p * 37 + pool * 53 + seed) % 256)) % 256
     end
     local n0, n1, n2, n3 = bs[1], bs[2], bs[3], bs[4]
     local n4, n5, n6, n7 = bs[5], bs[6], bs[7], bs[8]
@@ -385,4 +401,5 @@ run = function(pi, ups, args, nargs)
   @DISPATCH@
 end
 
+if not PBYID[mainId] then ERR("bad entry") end
 run(PBYID[mainId], {}, {}, 0)

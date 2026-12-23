@@ -84,6 +84,58 @@ function genProgram(seed, size) {
   return lines.join('\n') + '\n';
 }
 
+function genAdvanced(seed) {
+  const rng = makeRng(seed);
+  const ri = (a, b) => a + Math.floor(rng() * (b - a + 1));
+  const n = 6 + ri(0, 5);
+  const k = ri(2, 9);
+  const base = ri(10, 50);
+  return `local function makeCounter(start)
+  local n = start
+  return function(step) n += step or 1 return n end, function() return n end
+end
+local inc, get = makeCounter(${base})
+print("adv", inc(), inc(${k}), get())
+local Vec = {}
+Vec.__index = Vec
+function Vec.new(x, y) return setmetatable({x=x, y=y}, Vec) end
+function Vec:__add(o) return Vec.new(self.x + o.x, self.y + o.y) end
+function Vec:__tostring() return "(" .. self.x .. "," .. self.y .. ")" end
+local a, b = Vec.new(${ri(1,9)}, ${ri(1,9)}), Vec.new(${ri(1,9)}, ${ri(1,9)})
+print("vec", tostring(a + b))
+local items = {}
+for i = 1, ${n} do items[i] = (i * ${k} + ${base}) % ${ri(40,90)} end
+table.sort(items, function(x, y) return x > y end)
+print("sort", table.concat(items, ","))
+local co = coroutine.wrap(function()
+  local acc = 0
+  for i = 1, 4 do
+    local v = coroutine.yield(i * ${k})
+    acc += v or 0
+  end
+  return acc
+end)
+print("co", co(), co(), co(), co())
+local ok, err = pcall(function() error("boom") end)
+print("pcall", ok, string.find(err, "boom") ~= nil)
+local t = { x = ${base}, y = ${k} }
+setmetatable(t, { __index = function(_, key) return key .. ":" .. ${base} end })
+print("idx", t.x, t.zzz)
+local function var(a, ...)
+  local cnt = select("#", ...)
+  return cnt, a, ...
+end
+print("var", var(${k}, ${base}, nil, ${n}))
+local s = ""
+for i = 1, 3 do s ..= "[" .. (if i % 2 == 0 then "e" else "o") .. i .. "]" end
+print("str", s, #s)
+local iter = setmetatable({}, { __iter = function() local i = 0 return function() i += 1 if i <= 3 then return i, i * ${k} end end end })
+local acc = 0
+for i, v in iter do acc += v end
+print("iter", acc)
+`;
+}
+
 function genBig() {
   const lines = ['local total = 0'];
   for (let f = 0; f < 50; f++) {
@@ -98,7 +150,12 @@ function genBig() {
   return lines.join('\n') + '\n';
 }
 
-const presets = ['fast', 'balanced', 'max', 'max'];
+const presets = [
+  { preset: 'fast' },
+  { preset: 'balanced', pools: 4 },
+  { preset: 'max' },
+  { preset: 'max', pools: 5 },
+];
 let pass = 0;
 let fail = 0;
 
@@ -132,12 +189,17 @@ function check(name, source, options) {
   console.log(`PASS ${name} (${res.stats.instructions} insns, ${res.stats.outputBytes}B)`);
 }
 
-const count = 30;
+const count = 40;
 for (let i = 0; i < count; i++) {
   const seed = 1000 + i * 37;
   const src = genProgram(seed, 22 + (i % 5) * 6);
-  const preset = presets[i % presets.length];
-  check(`fuzz-${i}`, src, { seed: 'fuzz-' + seed, preset });
+  const opts = presets[i % presets.length];
+  check(`fuzz-${i}`, src, { seed: 'fuzz-' + seed, ...opts });
+}
+for (let i = 0; i < 8; i++) {
+  const seed = 7000 + i * 53;
+  const opts = presets[i % presets.length];
+  check(`adv-${i}`, genAdvanced(seed), { seed: 'adv-' + seed, ...opts });
 }
 check('big-stress', genBig(), { seed: 'big-stress', preset: 'max' });
 check('big-stress-balanced', genBig(), { seed: 'big-stress-balanced', preset: 'balanced' });

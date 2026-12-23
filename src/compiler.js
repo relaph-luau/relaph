@@ -247,17 +247,48 @@ class Compiler {
     return { reg: t, direct: false, mark };
   }
 
+  compileCmpJump(fn, bin, label, whenTrue) {
+    const sub = CMP_SUB[bin.op];
+    const left = this.operandReg(fn, bin.left);
+    if (bin.right.type === 'Number' && isIntImm(bin.right.value)) {
+      fn.emit(whenTrue ? 'JMPTRUE_CMPI' : 'JMPFALSE_CMPI', sub, left.reg, bin.right.value, label);
+    } else {
+      const right = this.operandReg(fn, bin.right);
+      fn.emit(whenTrue ? 'JMPTRUE_CMP' : 'JMPFALSE_CMP', sub, left.reg, right.reg, label);
+    }
+  }
+
   compileCondJump(fn, cond, label) {
     const mark = fn.tempTop;
-    if (cond.type === 'Binary' && Object.prototype.hasOwnProperty.call(CMP_SUB, cond.op)) {
-      const sub = CMP_SUB[cond.op];
-      const left = this.operandReg(fn, cond.left);
-      if (cond.right.type === 'Number' && isIntImm(cond.right.value)) {
-        fn.emit('JMPFALSE_CMPI', sub, left.reg, cond.right.value, label);
-      } else {
-        const right = this.operandReg(fn, cond.right);
-        fn.emit('JMPFALSE_CMP', sub, left.reg, right.reg, label);
+    if (cond.type === 'Unary' && cond.op === 'not') {
+      const arg = cond.arg;
+      if (arg.type === 'Binary' && CMP_SUB[arg.op] !== undefined) {
+        this.compileCmpJump(fn, arg, label, true);
+        fn.freeTo(mark);
+        return;
       }
+      if (arg.type === 'Name') {
+        const r = this.resolveVar(fn, arg.name);
+        if (r.kind === 'local' && !this.isCell(fn, r.slot)) {
+          fn.emit('JMPIFTRUE', r.slot, label);
+          return;
+        }
+      }
+    }
+    if (cond.type === 'Name') {
+      const r = this.resolveVar(fn, cond.name);
+      if (r.kind === 'local' && !this.isCell(fn, r.slot)) {
+        fn.emit('JMPIFFALSE', r.slot, label);
+        return;
+      }
+    }
+    if (cond.type === 'True') return;
+    if (cond.type === 'False' || cond.type === 'Nil') {
+      fn.emit('JMP', label);
+      return;
+    }
+    if (cond.type === 'Binary' && CMP_SUB[cond.op] !== undefined) {
+      this.compileCmpJump(fn, cond, label, false);
       fn.freeTo(mark);
       return;
     }

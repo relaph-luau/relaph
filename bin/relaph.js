@@ -22,8 +22,11 @@ Options:
   --anti-debug          Enable safe environment checks (default: on)
   --strict-anti-debug   Enable strict C-closure / executor / debug checks
   --no-anti-debug       Disable environment checks
-  --outline             Enable source-level entry outlining
-  --no-outline          Disable source-level entry outlining
+  --pools <n>           Constant pool count (1-8, default: 3)
+  --outline             Enable source-level outlining (default: on)
+  --no-outline          Disable source-level outlining
+  --transforms          Enable number/string AST transforms (default: on)
+  --no-transforms       Disable number/string AST transforms
   --minify              Minify generated output (default: on)
   --no-minify           Disable output minification
   --trap <mode>         error | crash (default: error)
@@ -52,6 +55,8 @@ function main(argv) {
   let antiDebug;
   let strictAntiDebug;
   let outline;
+  let transforms;
+  let pools;
   let minify;
   let trap;
   for (let i = 0; i < args.length; i++) {
@@ -59,6 +64,18 @@ function main(argv) {
     if (a === '--strict-anti-debug') { antiDebug = true; strictAntiDebug = true; continue; }
     if (a === '--outline') { outline = true; continue; }
     if (a === '--no-outline') { outline = false; continue; }
+    if (a === '--transforms') { transforms = true; continue; }
+    if (a === '--no-transforms') { transforms = false; continue; }
+    if (a === '--pools') {
+      const v = args[++i];
+      if (v === undefined) { console.error('error: missing value for --pools'); return 2; }
+      pools = Number(v);
+      if (!Number.isInteger(pools) || pools < 1 || pools > 8) {
+        console.error('error: --pools must be an integer between 1 and 8');
+        return 2;
+      }
+      continue;
+    }
     if (a === '--minify') { minify = true; continue; }
     if (a === '--no-minify') { minify = false; continue; }
     if (a === '--junk') { junk = true; continue; }
@@ -136,7 +153,7 @@ function main(argv) {
   const t0 = Date.now();
   let result;
   try {
-    result = obfuscate(source, { seed, junk, flatten, antiDebug, strictAntiDebug, outline, minify, vms, preset, watermark, trap });
+    result = obfuscate(source, { seed, junk, flatten, antiDebug, strictAntiDebug, outline, transforms, pools, minify, vms, preset, watermark, trap });
   } catch (err) {
     console.error(`error: ${err.message}`);
     return 1;

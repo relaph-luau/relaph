@@ -58,11 +58,11 @@ const OPCODES = [
   'ADD', 'SUB', 'MUL', 'DIV', 'IDIV', 'MOD', 'POW', 'CONCAT', 'EQ', 'NE', 'LT', 'LE', 'GT', 'GE',
   'ADDI', 'SUBI', 'MULI', 'DIVI', 'IDIVI', 'MODI', 'POWI', 'EQI', 'NEI', 'LTI', 'LEI', 'GTI', 'GEI',
   'NEG', 'NOT', 'LEN',
-  'JMP', 'JMPIFFALSE', 'JMPIFTRUE', 'JMPFALSE_CMP', 'JMPFALSE_CMPI',
+  'JMP', 'JMPIFFALSE', 'JMPIFTRUE', 'JMPFALSE_CMP', 'JMPFALSE_CMPI', 'JMPTRUE_CMP', 'JMPTRUE_CMPI',
   'FORINIT', 'FORSTEP', 'TFOR',
   'CALL', 'CALLM', 'RETURN', 'RETURNM', 'VARARGS', 'VARARGM', 'CLOSURE',
   'SET_STATE', 'BRANCH', 'BRANCH_IF_FALSE', 'BRANCH_IF_TRUE', 'BRANCH_IF_FALSE_CMP',
-  'BRANCH_IF_FALSE_CMPI', 'FORINIT_S', 'FORSTEP_S', 'TFOR_S',
+  'BRANCH_IF_FALSE_CMPI', 'BRANCH_IF_TRUE_CMP', 'BRANCH_IF_TRUE_CMPI', 'FORINIT_S', 'FORSTEP_S', 'TFOR_S',
 ];
 
 const ARG_COUNTS = {
@@ -75,11 +75,12 @@ const ARG_COUNTS = {
   ADDI: 3, SUBI: 3, MULI: 3, DIVI: 3, IDIVI: 3, MODI: 3, POWI: 3, EQI: 3, NEI: 3, LTI: 3,
   LEI: 3, GTI: 3, GEI: 3,
   NEG: 2, NOT: 2, LEN: 2,
-  JMP: 1, JMPIFFALSE: 2, JMPIFTRUE: 2, JMPFALSE_CMP: 4, JMPFALSE_CMPI: 4,
+  JMP: 1, JMPIFFALSE: 2, JMPIFTRUE: 2, JMPFALSE_CMP: 4, JMPFALSE_CMPI: 4, JMPTRUE_CMP: 4, JMPTRUE_CMPI: 4,
   FORINIT: 3, FORSTEP: 3, TFOR: 4,
   CALL: 5, CALLM: 5, RETURN: 2, RETURNM: 2, VARARGS: 2, VARARGM: 1, CLOSURE: 2,
   SET_STATE: 1, BRANCH: 0, BRANCH_IF_FALSE: 2, BRANCH_IF_TRUE: 2,
-  BRANCH_IF_FALSE_CMP: 4, BRANCH_IF_FALSE_CMPI: 4, FORINIT_S: 3, FORSTEP_S: 3, TFOR_S: 4,
+  BRANCH_IF_FALSE_CMP: 4, BRANCH_IF_FALSE_CMPI: 4, BRANCH_IF_TRUE_CMP: 4, BRANCH_IF_TRUE_CMPI: 4,
+  FORINIT_S: 3, FORSTEP_S: 3, TFOR_S: 4,
 };
 
 const OP_WEIGHTS = {
@@ -88,7 +89,8 @@ const OP_WEIGHTS = {
   GETCELL: 4, SETCELL: 3, GETUP: 3, SETUP: 2, GETGLOB: 3, SETGLOB: 2, SUBI: 3, MULI: 3,
   MODI: 4, LTI: 4, LEI: 4, GTI: 4, GEI: 4, EQI: 4, NEI: 4, JMP: 3, BRANCH: 3, SET_STATE: 3,
   CLOSURE: 2, NEWTABLE: 2, LOADNIL: 2, LOADTRUE: 1, LOADFALSE: 1, BOX: 1,
-  JMPFALSE_CMP: 5, JMPFALSE_CMPI: 5, BRANCH_IF_FALSE_CMP: 4, BRANCH_IF_FALSE_CMPI: 4,
+  JMPFALSE_CMP: 5, JMPFALSE_CMPI: 5, JMPTRUE_CMP: 5, JMPTRUE_CMPI: 5,
+  BRANCH_IF_FALSE_CMP: 4, BRANCH_IF_FALSE_CMPI: 4, BRANCH_IF_TRUE_CMP: 4, BRANCH_IF_TRUE_CMPI: 4,
 };
 
 const REG_OPERANDS = {
@@ -104,11 +106,13 @@ const REG_OPERANDS = {
   POWI: [0, 1], EQI: [0, 1], NEI: [0, 1], LTI: [0, 1], LEI: [0, 1], GTI: [0, 1], GEI: [0, 1],
   NEG: [0, 1], NOT: [0, 1], LEN: [0, 1],
   JMP: [], JMPIFFALSE: [0], JMPIFTRUE: [0], JMPFALSE_CMP: [1, 2], JMPFALSE_CMPI: [1],
+  JMPTRUE_CMP: [1, 2], JMPTRUE_CMPI: [1],
   FORINIT: [0], FORSTEP: [0], TFOR: [0],
   CALL: [0, 1, 2], CALLM: [0, 1, 2], RETURN: [0], RETURNM: [0], VARARGS: [0], VARARGM: [0],
   CLOSURE: [0],
   SET_STATE: [], BRANCH: [], BRANCH_IF_FALSE: [0], BRANCH_IF_TRUE: [0],
-  BRANCH_IF_FALSE_CMP: [1, 2], BRANCH_IF_FALSE_CMPI: [1], FORINIT_S: [0], FORSTEP_S: [0], TFOR_S: [0],
+  BRANCH_IF_FALSE_CMP: [1, 2], BRANCH_IF_FALSE_CMPI: [1], BRANCH_IF_TRUE_CMP: [1, 2],
+  BRANCH_IF_TRUE_CMPI: [1], FORINIT_S: [0], FORSTEP_S: [0], TFOR_S: [0],
 };
 
 const CONST_OPERANDS = {
@@ -132,7 +136,8 @@ const MANGLE_NAMES = [
   'ir', 'nf', 'nargs', 'nres', 'nfixed', 'cf', 'ab', 'callee', 'at', 'res', 'rc', 'z', 'dd',
   'descs', 'ups2', 'npar', 'isva', 'fn', 'state', 'a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7', 'a8',
   'ins', 'ACOUNT', 'ac', 'rawcode', 'cpos', 'DECODE', 'raw', 'fnid', 'sub', 'XBYTE',
-  'MCODE', 'MBOOT', 'sp', 'mp', 'mi', 'mo',
+  'MCODE', 'MBOOT', 'sp', 'mp', 'mi', 'mo', 'hh', 'd1', 'd2', 'okd', 'fd', 'pool', 'off', 'cp',
+  'tf0', 'poolCount', 'pp', 'startPos', 'callable', 'backing', 'prox',
 ];
 
 const PRESETS = {
@@ -261,7 +266,7 @@ function encodeProtoCode(proto, opIds) {
   return w.bytes;
 }
 
-function serializeBlob(protos, opMaps, mainId, codeSeed, codeSeed2) {
+function serializeBlob(protos, opMaps, mainId, codeSeed, codeSeed2, poolCount, rng) {
   const w = new ByteWriter();
   w.varint(protos.length);
   w.varint(mainId);
@@ -295,19 +300,23 @@ function serializeBlob(protos, opMaps, mainId, codeSeed, codeSeed2) {
       const x = b ^ ((proto.fnId * 53 + (idx + 1) * 97 + codeSeed2) % 256);
       return (x + ((proto.fnId * 37 + (idx + 1) * 131 + codeSeed) % 256)) % 256;
     });
+    const codeChk = checksumBytes(maskedCode, proto.fnId);
     w.varint(maskedCode.length);
     w.raw(maskedCode);
+    w.varint(codeChk);
     w.varint(proto.consts.length);
     for (const c of proto.consts) {
       if (typeof c === 'string') {
         const bs = Buffer.from(c, 'latin1');
         w.u8(1);
+        w.varint(1 + randInt(rng, poolCount));
         w.varint(bs.length);
         w.raw(bs);
       } else if (typeof c === 'number') {
         const buf = Buffer.alloc(8);
         buf.writeDoubleLE(c, 0);
         w.u8(2);
+        w.varint(1 + randInt(rng, poolCount));
         w.raw(buf);
       } else if (c === true) {
         w.u8(3);
@@ -548,6 +557,12 @@ function buildAntiDebug(globals, trapMode, strict) {
     lines.push('      local function pf() return dbg.info(1, "f") end');
     lines.push('      local okp, fp = pc(pf)');
     lines.push(`      if not okp or fp ~= pf then ${fail} end`);
+    lines.push('      local function d1() return dbg.info(1, "f") end');
+    lines.push('      local function d2() return pc(d1) end');
+    lines.push('      local okd, fd = d2()');
+    lines.push(`      if not okd or fd ~= d1 then ${fail} end`);
+    lines.push(`      local tf0 = ${g('typeof')}`);
+    lines.push(`      if tf0 ~= nil and dbg.info(tf0, "s") ~= "[C]" then ${fail} end`);
     lines.push('    end');
     lines.push('  end');
   }
@@ -573,6 +588,12 @@ function buildAntiDebug(globals, trapMode, strict) {
   lines.push('  end');
   lines.push('  local probe = SMETA({}, {__index = function() return 7 end})');
   lines.push(`  if probe.missing ~= 7 or RAWGET(probe, "missing") ~= nil or GETMT({}) ~= nil then ${fail} end`);
+  lines.push('  local callable = SMETA({}, {__call = function(self, x) return x + 1 end})');
+  lines.push(`  if callable(41) ~= 42 then ${fail} end`);
+  lines.push('  local backing = {}');
+  lines.push('  local prox = SMETA({}, {__newindex = function(t, k, v) backing[k] = v end})');
+  lines.push('  prox.z = 7');
+  lines.push(`  if prox.z ~= nil or RAWGET(prox, "z") ~= nil or backing.z ~= 7 then ${fail} end`);
   if (strict) {
     lines.push('  local smt = GETMT("")');
     lines.push(`  if TY(smt) ~= "table" or TY(smt.__index) ~= "table" then ${fail} end`);
@@ -691,7 +712,7 @@ function buildRuntime(opts) {
       rng
     ).sort((a, b) => a.id - b.id);
     const tree = `if op > ${maxId} then ERR("bad opcode") end\n${buildTree(entries)}`;
-    dispatch += `${vi === 0 ? 'if' : 'elseif'} vmId == ${vi} then\nwhile true do\nlocal ins = code[pc]\npc = pc + 1\nlocal op = ins[1]\n${tree}\nend\n`;
+    dispatch += `${vi === 0 ? 'if' : 'elseif'} vmId == ${vi} then\nwhile true do\nlocal ins = code[pc]\nif not ins then ERR("bad pc") end\npc = pc + 1\nlocal op = ins[1]\n${tree}\nend\n`;
   });
   dispatch += 'else\nERR("bad vm")\nend';
 
@@ -910,6 +931,72 @@ function outlineChunk(chunk) {
   return { type: 'Chunk', body: [call] };
 }
 
+function transformTree(node, rng, opt) {
+  if (!node || typeof node !== 'object') return node;
+  if (Array.isArray(node)) {
+    for (let i = 0; i < node.length; i++) node[i] = transformTree(node[i], rng, opt);
+    return node;
+  }
+  if (node.__lock) return node;
+  if (node.type === 'Number') {
+    if (opt.transforms && Number.isInteger(node.value) && node.value >= 256 && node.value <= 0x7fffffff) {
+      const a = 1 + Math.floor(rng() * Math.min(255, node.value - 1));
+      return {
+        type: 'Binary',
+        op: '+',
+        left: { type: 'Number', value: a, __lock: true },
+        right: { type: 'Number', value: node.value - a, __lock: true },
+      };
+    }
+    return node;
+  }
+  if (node.type === 'String') {
+    if (opt.transforms && node.value.length >= 8) {
+      const s = node.value;
+      const pieces = [];
+      let idx = 0;
+      while (idx < s.length) {
+        const len = 1 + Math.floor(rng() * Math.min(5, s.length - idx));
+        pieces.push(s.slice(idx, idx + len));
+        idx += len;
+      }
+      if (pieces.length > 1) {
+        let expr = { type: 'String', value: pieces[0] };
+        for (let i = 1; i < pieces.length; i++) {
+          expr = { type: 'Binary', op: '..', left: expr, right: { type: 'String', value: pieces[i] } };
+        }
+        return expr;
+      }
+    }
+    return node;
+  }
+  const isFunc = node.type === 'Function';
+  for (const key of Object.keys(node)) {
+    if (key === 'type' || key === '__noOutline') continue;
+    const val = node[key];
+    if (val && typeof val === 'object') node[key] = transformTree(val, rng, opt);
+  }
+  if (isFunc && opt.outline && !node.__noOutline && node.body.length >= 2) {
+    const inner = {
+      type: 'Function',
+      params: node.params.slice(),
+      isVararg: node.isVararg,
+      body: node.body,
+      __noOutline: true,
+    };
+    const args = node.params.map((p) => ({ type: 'Name', name: p }));
+    if (node.isVararg) args.push({ type: 'Vararg' });
+    const call = {
+      type: 'Call',
+      callee: { type: 'Paren', expr: inner },
+      method: null,
+      args,
+    };
+    node.body = [{ type: 'Return', values: [call] }];
+  }
+  return node;
+}
+
 function resolveOptions(options) {
   const presetName = options.preset || 'max';
   const preset = PRESETS[presetName];
@@ -920,7 +1007,11 @@ function resolveOptions(options) {
   if (options.antiDebug !== undefined) opt.antiDebug = !!options.antiDebug;
   opt.strictAntiDebug = !!options.strictAntiDebug;
   opt.outline = options.outline !== undefined ? !!options.outline : true;
+  opt.transforms = options.transforms !== undefined ? !!options.transforms : true;
   opt.minify = options.minify !== undefined ? !!options.minify : true;
+  opt.pools = options.pools !== undefined ? Number(options.pools) : 3;
+  if (!Number.isFinite(opt.pools)) opt.pools = 3;
+  opt.pools = Math.max(1, Math.min(8, Math.floor(opt.pools)));
   if (options.vms !== undefined) opt.vms = Number(options.vms);
   if (!Number.isFinite(opt.vms)) opt.vms = 1;
   opt.vms = Math.max(1, Math.min(8, Math.floor(opt.vms)));
@@ -936,6 +1027,7 @@ function obfuscate(source, options = {}) {
   const seedStr = options.seed != null ? String(options.seed) : crypto.randomBytes(8).toString('hex');
   const seedRng = () => makeRng(hashString(seedStr + ':relaph'));
   let ast = Parser.fromSource(source).parseChunk();
+  ast = transformTree(ast, seedRng(), opt);
   if (opt.outline) ast = outlineChunk(ast);
 
   const pass1 = new Compiler({ rng: seedRng(), junk: opt.junk, collecting: true }).compile(ast);
@@ -969,7 +1061,7 @@ function obfuscate(source, options = {}) {
   const rand32 = () => Math.floor(rng() * 0x100000000) >>> 0;
   const seed1 = rand32();
   const seed2 = rand32();
-  const blob = serializeBlob(finalProtos, opMaps, mainId, seed1, seed2);
+  const blob = serializeBlob(finalProtos, opMaps, mainId, seed1, seed2, opt.pools, rng);
   const inner = rc4Bytes(blob, seed1);
   const outer = rc4Bytes(inner, seed2);
   const chk = checksumBytes(outer, seed2);

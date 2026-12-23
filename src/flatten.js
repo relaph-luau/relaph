@@ -8,6 +8,8 @@ const JUMP_INFO = {
   JMPIFTRUE: { targetArg: 1, kind: 'condTrueReg' },
   JMPFALSE_CMP: { targetArg: 3, kind: 'cmpFalseReg' },
   JMPFALSE_CMPI: { targetArg: 3, kind: 'cmpFalseImm' },
+  JMPTRUE_CMP: { targetArg: 3, kind: 'cmpTrueReg' },
+  JMPTRUE_CMPI: { targetArg: 3, kind: 'cmpTrueImm' },
   FORINIT: { targetArg: 2, kind: 'forInit' },
   FORSTEP: { targetArg: 2, kind: 'forStep' },
   TFOR: { targetArg: 3, kind: 'tfor' },
@@ -103,6 +105,12 @@ function flattenProto(proto, rng) {
             break;
           case 'cmpFalseImm':
             out.push({ op: 'SET_STATE', args: [fs] }, { op: 'BRANCH_IF_FALSE_CMPI', args: [...baseArgs, ts] }, { op: 'BRANCH', args: [] });
+            break;
+          case 'cmpTrueReg':
+            out.push({ op: 'SET_STATE', args: [fs] }, { op: 'BRANCH_IF_TRUE_CMP', args: [...baseArgs, ts] }, { op: 'BRANCH', args: [] });
+            break;
+          case 'cmpTrueImm':
+            out.push({ op: 'SET_STATE', args: [fs] }, { op: 'BRANCH_IF_TRUE_CMPI', args: [...baseArgs, ts] }, { op: 'BRANCH', args: [] });
             break;
           case 'forInit':
             out.push({ op: 'SET_STATE', args: [fs] }, { op: 'FORINIT_S', args: [...baseArgs, ts] }, { op: 'BRANCH', args: [] });
