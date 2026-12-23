@@ -61,8 +61,9 @@ class Lexer {
     const end = this.src.indexOf(close, j);
     if (end < 0) this.error('unfinished long string', this.line, this.col);
     if (this.src[j] === '\r') { j++; if (this.src[j] === '\n') j++; }
-    else if (this.src[j] === '\n') j++;
-    return { text: this.src.slice(j, end), next: end + close.length };
+    else if (this.src[j] === '\n') { j++; if (this.src[j] === '\r') j++; }
+    const text = this.src.slice(j, end).replace(/\r\n|\n\r|\r/g, '\n');
+    return { text, next: end + close.length };
   }
 
   skipComment(pos) {
@@ -227,10 +228,14 @@ class Lexer {
         continue;
       }
       if (c === '\r') {
-
         cur += '\n';
         j++;
         if (this.src[j] === '\n') j++;
+        continue;
+      }
+      if (c === '\n' && this.src[j + 1] === '\r') {
+        cur += '\n';
+        j += 2;
         continue;
       }
       cur += c;
