@@ -58,13 +58,45 @@ for ci = 1, #DATA do
 end
 local nbytes = NBYTES
 
-local seed1 = (@SEED1A@ + @SEED1B@) % 4294967296
-local seed2 = (@SEED2A@ + @SEED2B@) % 4294967296
+local MCODE = @MCODE@
+local MBOOT = {}
+do
+  local st = {}
+  local sp = 0
+  local mp = 1
+  while true do
+    local mi = MCODE[mp]
+    mp = mp + 1
+    local mo = mi[1]
+    if mo == @MPUSH@ then
+      sp = sp + 1
+      st[sp] = mi[2]
+    elseif mo == @MADD@ then
+      local b = st[sp]
+      local a = st[sp - 1]
+      sp = sp - 1
+      st[sp] = (a + b) % 4294967296
+    elseif mo == @MMOD@ then
+      local b = st[sp]
+      local a = st[sp - 1]
+      sp = sp - 1
+      st[sp] = a % b
+    elseif mo == @MSTORE@ then
+      MBOOT[mi[2]] = st[sp]
+      sp = sp - 1
+    else
+      break
+    end
+  end
+end
+local seed1 = MBOOT[1]
+local seed2 = MBOOT[2]
+local chk = MBOOT[3]
 local h = seed2
 for i = 1, nbytes do
   h = (h * 33 + bytes[i]) % 4294967296
 end
-if h ~= @CHK@ then
+if h ~= chk then
   @TRAPINT@
 end
 

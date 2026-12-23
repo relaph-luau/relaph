@@ -86,6 +86,25 @@ function isIntImm(v) {
   return Number.isInteger(v) && v >= 0 && v <= 0x7fffffff && !Object.is(v, -0);
 }
 
+function isSafeDirectExpr(e) {
+  switch (e.type) {
+    case 'Nil': case 'True': case 'False': case 'Number': case 'String': case 'Name':
+    case 'Vararg': case 'Function': case 'Call': case 'Unary': case 'Index':
+      return true;
+    case 'Paren':
+      return isSafeDirectExpr(e.expr);
+    case 'Binary':
+      if (e.op === 'and' || e.op === 'or') {
+        return isSafeDirectExpr(e.left) && isSafeDirectExpr(e.right);
+      }
+      return true;
+    case 'IfExpr':
+      return e.clauses.every((c) => isSafeDirectExpr(c.value)) && isSafeDirectExpr(e.elseValue);
+    default:
+      return false;
+  }
+}
+
 class Compiler {
   constructor(options = {}) {
     this.protos = [];
@@ -397,6 +416,13 @@ class Compiler {
           fn.emit('RETURN', 0, 0);
           return;
         }
+        if (vals.length === 1 && !isMultiExpr(vals[0]) && vals[0].type === 'Name') {
+          const r = this.resolveVar(fn, vals[0].name);
+          if (r.kind === 'local' && !this.isCell(fn, r.slot)) {
+            fn.emit('RETURN', r.slot, 1);
+            return;
+          }
+        }
         const mark = fn.tempTop;
         if (isMultiExpr(vals[vals.length - 1])) {
           const nf = vals.length - 1;
@@ -434,6 +460,11 @@ class Compiler {
   compileAssignTargetExpr(fn, target, valueExpr) {
     const mark = fn.tempTop;
     if (target.type === 'Name') {
+      const r = this.resolveVar(fn, target.name);
+      if (r.kind === 'local' && !this.isCell(fn, r.slot) && isSafeDirectExpr(valueExpr)) {
+        this.compileExpr(fn, valueExpr, r.slot);
+        return;
+      }
       const t = fn.allocTemp();
       this.compileExpr(fn, valueExpr, t);
       this.storeVarFrom(fn, target.name, t);
@@ -461,6 +492,12 @@ class Compiler {
       const t = targets[0];
       const mark = fn.tempTop;
       if (t.type === 'Name') {
+        const r = this.resolveVar(fn, t.name);
+        if (r.kind === 'local' && !this.isCell(fn, r.slot) && values.length > 0 && isSafeDirectExpr(values[0])) {
+          this.compileExprListTo(fn, values, r.slot, 1);
+          fn.freeTo(mark);
+          return;
+        }
         const vt = fn.allocTemp();
         this.compileExprListTo(fn, values, vt, 1);
         this.storeVarFrom(fn, t.name, vt);

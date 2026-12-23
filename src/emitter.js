@@ -132,6 +132,7 @@ const MANGLE_NAMES = [
   'ir', 'nf', 'nargs', 'nres', 'nfixed', 'cf', 'ab', 'callee', 'at', 'res', 'rc', 'z', 'dd',
   'descs', 'ups2', 'npar', 'isva', 'fn', 'state', 'a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7', 'a8',
   'ins', 'ACOUNT', 'ac', 'rawcode', 'cpos', 'DECODE', 'raw', 'fnid', 'sub', 'XBYTE',
+  'MCODE', 'MBOOT', 'sp', 'mp', 'mi', 'mo',
 ];
 
 const PRESETS = {
@@ -621,7 +622,7 @@ function buildDataCode(words, map) {
 }
 
 function buildRuntime(opts) {
-  const { dataWords, nbytes, seed1A, seed1B, seed2A, seed2B, chk, opMaps, rng, antiDebug, strictAntiDebug, globals, trapMode } = opts;
+  const { dataWords, nbytes, seed1, seed2, chk, opMaps, rng, antiDebug, strictAntiDebug, globals, trapMode } = opts;
   const { vm, handlers } = loadRuntime();
   for (const op of OPCODES) {
     if (!handlers[op]) throw new Error(`missing VM handler for ${op}`);
@@ -698,12 +699,29 @@ function buildRuntime(opts) {
   code = code.split('@DISPATCH@').join(dispatch);
   code = code.split('@ANTI@').join(antiDebug ? buildAntiDebug(globals, trapMode, strictAntiDebug) : '');
   code = code.split('@TRAPINT@').join(trapMode === 'crash' ? 'TRAP()' : 'ERR("integrity check failed")');
+  const miniPerm = shuffle([0, 1, 2, 3, 4], rng);
+  const mMini = { PUSH: miniPerm[0], ADD: miniPerm[1], MOD: miniPerm[2], STORE: miniPerm[3], HALT: miniPerm[4] };
+  const mrand = () => Math.floor(rng() * 0x100000000) >>> 0;
+  const miniCode = [];
+  [seed1, seed2, chk].forEach((value, idx) => {
+    const a = mrand();
+    const b = mrand();
+    const c = (value - a - b + 8589934592) % 4294967296;
+    miniCode.push(
+      `{${mMini.PUSH},${a}}`, `{${mMini.PUSH},${b}}`, `{${mMini.ADD}}`,
+      `{${mMini.PUSH},${c}}`, `{${mMini.ADD}}`, `{${mMini.PUSH},4294967296}`,
+      `{${mMini.MOD}}`, `{${mMini.STORE},${idx + 1}}`
+    );
+  });
+  miniCode.push(`{${mMini.HALT}}`);
+  const mcodeLiteral = '{' + miniCode.join(',') + '}';
+
   code = code.split('@NBYTES@').join(String(nbytes));
-  code = code.split('@SEED1A@').join(String(seed1A));
-  code = code.split('@SEED1B@').join(String(seed1B));
-  code = code.split('@SEED2A@').join(String(seed2A));
-  code = code.split('@SEED2B@').join(String(seed2B));
-  code = code.split('@CHK@').join(String(chk));
+  code = code.split('@MCODE@').join(mcodeLiteral);
+  code = code.split('@MPUSH@').join(String(mMini.PUSH));
+  code = code.split('@MADD@').join(String(mMini.ADD));
+  code = code.split('@MMOD@').join(String(mMini.MOD));
+  code = code.split('@MSTORE@').join(String(mMini.STORE));
   code = code.split('@ACOUNT@').join(acountLiteral);
   code = mangle(code, map);
   code = code.split('@__GLOBALS__@').join(buildGlobalsCode(globals, map));
@@ -955,19 +973,13 @@ function obfuscate(source, options = {}) {
   const inner = rc4Bytes(blob, seed1);
   const outer = rc4Bytes(inner, seed2);
   const chk = checksumBytes(outer, seed2);
-  const seed1A = rand32();
-  const seed1B = (seed1 - seed1A + 4294967296) % 4294967296;
-  const seed2A = rand32();
-  const seed2B = (seed2 - seed2A + 4294967296) % 4294967296;
   const words = packWords(outer);
 
   const code = buildRuntime({
     dataWords: words,
     nbytes: outer.length,
-    seed1A,
-    seed1B,
-    seed2A,
-    seed2B,
+    seed1,
+    seed2,
     chk,
     opMaps,
     rng,
