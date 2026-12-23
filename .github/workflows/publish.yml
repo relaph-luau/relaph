@@ -81,4 +81,16 @@ jobs:
           fi
           echo "version $version matches tag $tag"
 
-      - run: npm publish --provenance --access public
+      - name: Check if version is already published
+        id: published
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if npm view "@relaph-luau/relaph@$version" version >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Version $version is already published on npm; skipping publish."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.published.outputs.exists != 'true'
+        run: npm publish --provenance --access public
