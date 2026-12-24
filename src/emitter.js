@@ -8,7 +8,7 @@ const { Compiler, Label } = require('./compiler');
 const { flattenProto } = require('./flatten');
 
 const HEADER = `--[[
-This script was obfuscated with RELAPH v1.0.0, an open-source, free alternative under MIT License. https://github.com/relaph-luau/
+This script was obfuscated with RELAPH v1.2.0, an open-source, free alternative under MIT License. https://github.com/relaph-luau/
 #####################################################################
 #####################################################################
 #####################################################################
