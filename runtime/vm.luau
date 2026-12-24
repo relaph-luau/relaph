@@ -18,6 +18,7 @@ local DATA = {}
 @__DATA__@
 local CH = @__CH__@
 local ACOUNT = @ACOUNT@
+local ENC = @ENC@
 
 local XT = {}
 for a = 0, 15 do
@@ -199,36 +200,55 @@ for pi = 1, nprotos do
     pos = pos + 1
   end
   local codeChk = rv()
+  local nins = rv()
   local nconst = rv()
   local consts = {}
-  local ctag, cstart, clen = {}, {}, {}
+  local ctag, cstart, clen, cstart2, csplit, ckey = {}, {}, {}, {}, {}, {}
+  local function addPool(pool)
+    local cp = cpool[pool]
+    if not cp then
+      cp = {}
+      cpool[pool] = cp
+      cpoolN[pool] = 0
+    end
+    return cp
+  end
   for j = 1, nconst do
     local tag = rv()
     ctag[j] = tag
     if tag == 1 or tag == 2 then
-      local pool = rv()
-      local cp = cpool[pool]
-      if not cp then
-        cp = {}
-        cpool[pool] = cp
-        cpoolN[pool] = 0
-      end
-      local startPos = cpoolN[pool] + 1
-      cstart[j] = pool * 16777216 + startPos
+      local p1 = rv()
+      local p2 = rv()
+      local key = rv()
+      ckey[j] = key
       if tag == 1 then
         clen[j] = rv()
       else
         clen[j] = 8
       end
-      for q = 1, clen[j] do
-        cpoolN[pool] = cpoolN[pool] + 1
-        local pp = cpoolN[pool]
-        cp[pp] = (bytes[pos] + ((pp * 37 + pool * 53 + seed) % 256)) % 256
+      local split = rv()
+      csplit[j] = split
+      local cp1 = addPool(p1)
+      local start1 = cpoolN[p1] + 1
+      for q = 1, split do
+        cpoolN[p1] = cpoolN[p1] + 1
+        local pp = cpoolN[p1]
+        cp1[pp] = (bytes[pos] + ((pp * 37 + p1 * 53 + key * 19 + seed) % 256)) % 256
         pos = pos + 1
       end
+      cstart[j] = p1 * 16777216 + start1
+      local cp2 = addPool(p2)
+      local start2 = cpoolN[p2] + 1
+      for q = split + 1, clen[j] do
+        cpoolN[p2] = cpoolN[p2] + 1
+        local pp = cpoolN[p2]
+        cp2[pp] = (bytes[pos] + ((pp * 37 + p2 * 53 + key * 19 + seed) % 256)) % 256
+        pos = pos + 1
+      end
+      cstart2[j] = p2 * 16777216 + start2
     end
   end
-  protos[pi] = {maxLocals, isVararg, ups, {}, consts, nparams, vmId, flat, entry, btab, ctag, cstart, clen, slotOffset, rawcode, pid, codeChk}
+  protos[pi] = {maxLocals, isVararg, ups, {}, consts, nparams, vmId, flat, entry, btab, ctag, cstart, clen, slotOffset, rawcode, pid, codeChk, nins, cstart2, csplit, ckey}
   PBYID[pid] = pi
 end
 
@@ -240,34 +260,67 @@ local function DECODE(pr)
   local fnid = pr[16]
   local vmId = pr[7]
   local ac = ACOUNT[vmId + 1]
+  local enc = ENC[vmId + 1]
   local len = #raw
   local hh = fnid % 4294967296
   for q = 1, len do
     hh = (hh * 33 + raw[q]) % 4294967296
   end
   if hh ~= pr[17] then ERR("integrity check failed") end
-  local cpos = 1
-  local ci = 0
+  local plain = {}
+  for q = 1, len do
+    local rb = (raw[q] - ((fnid * 37 + q * 131 + seed) % 256)) % 256
+    plain[q] = XBYTE(rb, (fnid * 53 + q * 97 + seed2) % 256)
+  end
+  local chunkBits = enc[1]
+  local dataBase = 2 ^ (chunkBits - 1)
+  local msb = enc[2]
+  local chi = enc[3]
+  local opMask = enc[4]
+  local rev = enc[5]
+  local bitPos = 0
+  local function readBits(nbits)
+    local v, mul = 0, 1
+    for i = 1, nbits do
+      local byteIdx = (bitPos // 8) + 1
+      local bitIdx = bitPos % 8
+      if msb == 1 then bitIdx = 7 - bitIdx end
+      local b = plain[byteIdx]
+      local bit = (b // (2 ^ bitIdx)) % 2
+      v = v + bit * mul
+      mul = mul * 2
+      bitPos = bitPos + 1
+    end
+    return v
+  end
+  local function readVal()
+    local v, mul = 0, 1
+    while true do
+      local chunk = readBits(chunkBits)
+      local data, cont
+      if chi == 1 then
+        cont = chunk // dataBase
+        data = chunk % dataBase
+      else
+        data = chunk // 2
+        cont = chunk % 2
+      end
+      v = v + data * mul
+      if cont == 0 then return v end
+      mul = mul * dataBase
+    end
+  end
+  local nins = pr[18]
   local code = {}
-  while cpos <= len do
-    local ra = (raw[cpos] - ((fnid * 37 + cpos * 131 + seed) % 256)) % 256
-    local op = XBYTE(ra, (fnid * 53 + cpos * 97 + seed2) % 256)
-    cpos = cpos + 1
+  for ci = 1, nins do
+    local op = XBYTE(readBits(8), opMask)
     local n = ac[op]
     if n == nil then ERR("bad opcode") end
-    ci = ci + 1
     local ins = {op}
-    for q = 1, n do
-      local v, m = 0, 1
-      while true do
-        local rb = (raw[cpos] - ((fnid * 37 + cpos * 131 + seed) % 256)) % 256
-        local b = XBYTE(rb, (fnid * 53 + cpos * 97 + seed2) % 256)
-        cpos = cpos + 1
-        v = v + (b % 128) * m
-        if b < 128 then break end
-        m = m * 128
-      end
-      ins[q + 1] = v
+    if rev == 0 then
+      for q = 1, n do ins[q + 1] = readVal() end
+    else
+      for q = n, 1, -1 do ins[q + 1] = readVal() end
     end
     code[ci] = ins
   end
@@ -280,27 +333,52 @@ local function GETC(pr, k)
   local tag = pr[11][k]
   local v
   if tag == 1 then
-    local st = pr[12][k]
-    local pool = st // 16777216
-    local off = st % 16777216
-    local cp = cpool[pool]
+    local key = pr[21][k]
+    local st1 = pr[12][k]
+    local st2 = pr[19][k]
+    local split = pr[20][k]
+    local pool1 = st1 // 16777216
+    local off1 = st1 % 16777216
+    local pool2 = st2 // 16777216
+    local off2 = st2 % 16777216
+    local cp1 = cpool[pool1]
+    local cp2 = cpool[pool2]
     local ln = pr[13][k]
     local parts = {}
     for q = 1, ln do
-      local p = off + q - 1
-      local bb = (cp[p] - ((p * 37 + pool * 53 + seed) % 256)) % 256
+      local bb
+      if q <= split then
+        local p = off1 + q - 1
+        bb = (cp1[p] - ((p * 37 + pool1 * 53 + key * 19 + seed) % 256)) % 256
+      else
+        local p = off2 + (q - split) - 1
+        bb = (cp2[p] - ((p * 37 + pool2 * 53 + key * 19 + seed) % 256)) % 256
+      end
       parts[q] = CH[bb + 1]
     end
     v = join(parts, ln)
   elseif tag == 2 then
-    local st = pr[12][k]
-    local pool = st // 16777216
-    local off = st % 16777216
-    local cp = cpool[pool]
+    local key = pr[21][k]
+    local st1 = pr[12][k]
+    local st2 = pr[19][k]
+    local split = pr[20][k]
+    local pool1 = st1 // 16777216
+    local off1 = st1 % 16777216
+    local pool2 = st2 // 16777216
+    local off2 = st2 % 16777216
+    local cp1 = cpool[pool1]
+    local cp2 = cpool[pool2]
     local bs = {}
     for q = 1, 8 do
-      local p = off + q - 1
-      bs[q] = (cp[p] - ((p * 37 + pool * 53 + seed) % 256)) % 256
+      local bb
+      if q <= split then
+        local p = off1 + q - 1
+        bb = (cp1[p] - ((p * 37 + pool1 * 53 + key * 19 + seed) % 256)) % 256
+      else
+        local p = off2 + (q - split) - 1
+        bb = (cp2[p] - ((p * 37 + pool2 * 53 + key * 19 + seed) % 256)) % 256
+      end
+      bs[q] = bb
     end
     local n0, n1, n2, n3 = bs[1], bs[2], bs[3], bs[4]
     local n4, n5, n6, n7 = bs[5], bs[6], bs[7], bs[8]

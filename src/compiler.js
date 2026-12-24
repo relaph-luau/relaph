@@ -123,16 +123,25 @@ class Compiler {
     const t1 = fn.allocTemp();
     const t2 = fn.allocTemp();
     const skip = new Label();
-    const useTrue = this.rng() < 0.5;
-    fn.emit('LOADTRUE', t1);
-    if (!useTrue) fn.emit('LOADFALSE', t1);
-    fn.emit(useTrue ? 'JMPIFTRUE' : 'JMPIFFALSE', t1, skip);
-    const rounds = 1 + Math.floor(this.rng() * 3);
+    const a = 1 + Math.floor(this.rng() * 200);
+    fn.emit('LOADI', t1, a);
+    fn.emit('LOADI', t2, a);
+    fn.emit('SUB', t1, t1, t2);
+    fn.emit('EQI', t1, t1, 0);
+    fn.emit('JMPIFTRUE', t1, skip);
+    const rounds = 1 + Math.floor(this.rng() * 4);
     const ops = ['ADD', 'SUB', 'MUL', 'EQ', 'NE', 'LT', 'LE', 'GT', 'GE'];
     for (let r = 0; r < rounds; r++) {
       fn.emit('LOADI', t1, Math.floor(this.rng() * 4096));
       fn.emit('LOADI', t2, Math.floor(this.rng() * 4096));
       fn.emit(ops[Math.floor(this.rng() * ops.length)], t1, t1, t2);
+    }
+    if (this.rng() < 0.5) {
+      const dead = new Label();
+      fn.emit('JMPIFTRUE', t1, dead);
+      fn.emit('LOADI', t1, Math.floor(this.rng() * 4096));
+      fn.emit('ADDI', t1, t1, Math.floor(this.rng() * 256));
+      fn.bind(dead);
     }
     fn.bind(skip);
     fn.freeTo(mark);

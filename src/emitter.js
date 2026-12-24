@@ -138,6 +138,11 @@ const MANGLE_NAMES = [
   'ins', 'ACOUNT', 'ac', 'rawcode', 'cpos', 'DECODE', 'raw', 'fnid', 'sub', 'XBYTE',
   'MCODE', 'MBOOT', 'sp', 'mp', 'mi', 'mo', 'hh', 'd1', 'd2', 'okd', 'fd', 'pool', 'off', 'cp',
   'tf0', 'poolCount', 'pp', 'startPos', 'callable', 'backing', 'prox',
+  'ENC', 'enc', 'chunkBits', 'dataBits', 'dataBase', 'msb', 'chi', 'opMask', 'rev', 'plain',
+  'totalBits', 'bitPos', 'readBits', 'readVal', 'byteIdx', 'bitIdx', 'bit', 'nbits', 'data', 'cont',
+  'nins', 'cstart2', 'csplit', 'ckey', 'addPool', 'cp1', 'cp2', 'start1', 'start2', 'split', 'p1', 'p2',
+  'st1', 'st2', 'pool1', 'pool2', 'off1', 'off2', 'cr', 'co', 'cok', 'cv', 'cok2', 'cv2',
+  'pa', 'pb', 'gf', 'gtest',
 ];
 
 const PRESETS = {
@@ -231,6 +236,42 @@ function varintLen(v) {
   return n;
 }
 
+class BitWriter {
+  constructor(msb) {
+    this.msb = msb;
+    this.bytes = [];
+    this.cur = 0;
+    this.n = 0;
+  }
+  bit(b) {
+    if (this.msb === 1) {
+      if (b) this.cur |= 1 << (7 - this.n);
+    } else if (b) {
+      this.cur |= 1 << this.n;
+    }
+    this.n++;
+    if (this.n === 8) {
+      this.bytes.push(this.cur);
+      this.cur = 0;
+      this.n = 0;
+    }
+  }
+  bits(v, nbits) {
+    for (let i = 0; i < nbits; i++) {
+      this.bit(v & 1);
+      v = Math.floor(v / 2);
+    }
+  }
+  toBytes() {
+    if (this.n > 0) {
+      this.bytes.push(this.cur);
+      this.cur = 0;
+      this.n = 0;
+    }
+    return this.bytes;
+  }
+}
+
 class ByteWriter {
   constructor() { this.bytes = []; }
   u8(b) { this.bytes.push(b & 255); }
@@ -246,27 +287,43 @@ class ByteWriter {
   raw(arr) { for (const b of arr) this.bytes.push(b); }
 }
 
-function encodeProtoCode(proto, opIds) {
+function encodeProtoCode(proto, opIds, enc) {
   const code = proto.code;
-  const w = new ByteWriter();
+  const bw = new BitWriter(enc.msb);
+  const dataBits = enc.bits - 1;
+  const dataBase = Math.pow(2, dataBits);
+  function writeVal(v) {
+    v = Math.floor(v);
+    do {
+      const data = v % dataBase;
+      v = Math.floor(v / dataBase);
+      const cont = v > 0 ? 1 : 0;
+      const chunk = enc.chi === 1 ? cont * dataBase + data : data * 2 + cont;
+      bw.bits(chunk, enc.bits);
+    } while (v > 0);
+  }
   for (let i = 0; i < code.length; i++) {
     const inst = code[i];
     const id = opIds[inst.op];
     if (id === undefined) throw new Error(`unknown opcode ${inst.op}`);
-    w.u8(id);
-    for (const a of inst.args) {
+    bw.bits((id ^ enc.mask) & 255, 8);
+    const vals = inst.args.map((a) => {
       if (a instanceof Label) {
         if (a.pos < 0 || a.pos >= code.length) throw new Error(`unbound label in ${inst.op}`);
-        w.varint(a.pos + 1);
-      } else {
-        w.varint(a);
+        return a.pos + 1;
       }
+      return a;
+    });
+    if (enc.rev === 1) {
+      for (let j = vals.length - 1; j >= 0; j--) writeVal(vals[j]);
+    } else {
+      for (let j = 0; j < vals.length; j++) writeVal(vals[j]);
     }
   }
-  return w.bytes;
+  return bw.toBytes();
 }
 
-function serializeBlob(protos, opMaps, mainId, codeSeed, codeSeed2, poolCount, rng) {
+function serializeBlob(protos, opMaps, mainId, codeSeed, codeSeed2, poolCount, rng, encParams) {
   const w = new ByteWriter();
   w.varint(protos.length);
   w.varint(mainId);
@@ -274,7 +331,7 @@ function serializeBlob(protos, opMaps, mainId, codeSeed, codeSeed2, poolCount, r
     const vmId = proto.vmId || 0;
     const opIds = opMaps[vmId];
     if (!opIds) throw new Error(`missing opcode map for vm ${vmId}`);
-    const codeBytes = encodeProtoCode(proto, opIds);
+    const codeBytes = encodeProtoCode(proto, opIds, encParams[vmId]);
     const flat = proto.flat ? 1 : 0;
     const btab = flat ? (proto.btab || []) : [];
     w.varint(proto.fnId);
@@ -304,19 +361,37 @@ function serializeBlob(protos, opMaps, mainId, codeSeed, codeSeed2, poolCount, r
     w.varint(maskedCode.length);
     w.raw(maskedCode);
     w.varint(codeChk);
+    w.varint(proto.code.length);
     w.varint(proto.consts.length);
+    const pickPool = () => 1 + randInt(rng, poolCount);
     for (const c of proto.consts) {
       if (typeof c === 'string') {
         const bs = Buffer.from(c, 'latin1');
+        let p1 = pickPool();
+        let p2 = pickPool();
+        if (poolCount > 1 && p2 === p1) p2 = 1 + (p2 % poolCount);
+        const key = randInt(rng, 256);
+        const split = bs.length > 1 ? 1 + randInt(rng, bs.length - 1) : bs.length;
         w.u8(1);
-        w.varint(1 + randInt(rng, poolCount));
+        w.varint(p1);
+        w.varint(p2);
+        w.varint(key);
         w.varint(bs.length);
+        w.varint(split);
         w.raw(bs);
       } else if (typeof c === 'number') {
         const buf = Buffer.alloc(8);
         buf.writeDoubleLE(c, 0);
+        let p1 = pickPool();
+        let p2 = pickPool();
+        if (poolCount > 1 && p2 === p1) p2 = 1 + (p2 % poolCount);
+        const key = randInt(rng, 256);
+        const split = 1 + randInt(rng, 7);
         w.u8(2);
-        w.varint(1 + randInt(rng, poolCount));
+        w.varint(p1);
+        w.varint(p2);
+        w.varint(key);
+        w.varint(split);
         w.raw(buf);
       } else if (c === true) {
         w.u8(3);
@@ -415,7 +490,7 @@ function collectGlobals(protos, antiDebug, strict) {
   }
   const special = {};
   if (antiDebug) {
-    for (const name of ['pcall', 'select', 'xpcall', 'rawequal', 'rawset', 'typeof', 'game', 'workspace']) {
+    for (const name of ['pcall', 'select', 'xpcall', 'rawequal', 'rawset', 'typeof', 'game', 'workspace', 'coroutine']) {
       intern(name, false);
     }
     if (strict) {
@@ -496,6 +571,30 @@ function mangle(src, map) {
   return out;
 }
 
+function shuffleHandlerReads(body, rng) {
+  const lines = body.split('\n');
+  const isRead = (l) => /^local [A-Za-z_][A-Za-z0-9_]* = ins\[\d+\]$/.test(l);
+  let i = 0;
+  while (i < lines.length) {
+    if (!isRead(lines[i])) {
+      i++;
+      continue;
+    }
+    let j = i;
+    while (j < lines.length && isRead(lines[j])) j++;
+    if (j - i > 1) {
+      const seg = lines.slice(i, j);
+      for (let k = seg.length - 1; k > 0; k--) {
+        const r = randInt(rng, k + 1);
+        [seg[k], seg[r]] = [seg[r], seg[k]];
+      }
+      for (let k = 0; k < seg.length; k++) lines[i + k] = seg[k];
+    }
+    i = j;
+  }
+  return lines.join('\n');
+}
+
 function loadRuntime() {
   const dir = path.join(__dirname, '..', 'runtime');
   const handlers = {};
@@ -568,7 +667,17 @@ function buildAntiDebug(globals, trapMode, strict) {
   }
   lines.push(`  local ok, e = pc(function() ERR("__p") end)`);
   lines.push(`  if ok or TY(e) ~= "string" then ${fail} end`);
+  lines.push('  local ok2, pa, pb = pc(function(x, y) return x + y, x * y end, 3, 4)');
+  lines.push(`  if not ok2 or pa ~= 7 or pb ~= 12 then ${fail} end`);
   lines.push(`  if TY(1) ~= "number" or UNPACK({7}) ~= 7 or PACK(1, 2).n ~= 2 then ${fail} end`);
+  lines.push(`  local cr = ${g('coroutine')}`);
+  lines.push('  if cr ~= nil then');
+  lines.push(`    if TY(cr) ~= "table" or TY(cr.create) ~= "function" or TY(cr.resume) ~= "function" or TY(cr.yield) ~= "function" or TY(cr.status) ~= "function" then ${fail} end`);
+  lines.push('    local co = cr.create(function(v) local r = cr.yield(v + 1) return r * 2 end)');
+  lines.push('    local cok, cv = cr.resume(co, 5)');
+  lines.push('    local cok2, cv2 = cr.resume(co, 10)');
+  lines.push(`    if not cok or cv ~= 6 or not cok2 or cv2 ~= 20 or cr.status(co) ~= "dead" then ${fail} end`);
+  lines.push('  end');
   lines.push(`  local sel = ${g('select')}`);
   lines.push(`  if sel ~= nil and (TY(sel) ~= "function" or sel("#", 1, nil, 3) ~= 3) then ${fail} end`);
   lines.push(`  local xp = ${g('xpcall')}`);
@@ -599,6 +708,12 @@ function buildAntiDebug(globals, trapMode, strict) {
     lines.push(`  if TY(smt) ~= "table" or TY(smt.__index) ~= "table" then ${fail} end`);
     lines.push(`  local sg = ${g('string')}`);
     lines.push(`  if TY(sg) == "table" and sg.dump ~= nil then ${fail} end`);
+    lines.push(`  local gf = ${g('getfenv')}`);
+    lines.push('  if gf ~= nil then');
+    lines.push(`    if TY(gf) ~= "function" then ${fail} end`);
+    lines.push('    local function gtest() return 1 end');
+    lines.push(`    if TY(gf(gtest)) ~= "table" then ${fail} end`);
+    lines.push('  end');
   }
   lines.push(`  local tf = ${g('typeof')}`);
   lines.push('  if tf ~= nil then');
@@ -643,7 +758,7 @@ function buildDataCode(words, map) {
 }
 
 function buildRuntime(opts) {
-  const { dataWords, nbytes, seed1, seed2, chk, opMaps, rng, antiDebug, strictAntiDebug, globals, trapMode } = opts;
+  const { dataWords, nbytes, seed1, seed2, chk, opMaps, encParams, rng, antiDebug, strictAntiDebug, globals, trapMode } = opts;
   const { vm, handlers } = loadRuntime();
   for (const op of OPCODES) {
     if (!handlers[op]) throw new Error(`missing VM handler for ${op}`);
@@ -695,6 +810,7 @@ function buildRuntime(opts) {
     return '{' + arr.map((n, id) => `[${id}]=${n}`).join(',') + '}';
   });
   const acountLiteral = '{' + acountTables.join(',') + '}';
+  const encLiteral = '{' + encParams.map((e) => `{${e.bits},${e.msb},${e.chi},${e.mask},${e.rev}}`).join(',') + '}';
 
   let dispatch = '';
   opMaps.forEach((opIds, vi) => {
@@ -708,7 +824,11 @@ function buildRuntime(opts) {
       hmap[name] = repl;
     }
     const entries = shuffle(
-      OPCODES.map((op) => ({ id: opIds[op], body: mangle(handlers[op], hmap), w: OP_WEIGHTS[op] || 1 })),
+      OPCODES.map((op) => ({
+        id: opIds[op],
+        body: mangle(shuffleHandlerReads(handlers[op], rng), hmap),
+        w: OP_WEIGHTS[op] || 1,
+      })),
       rng
     ).sort((a, b) => a.id - b.id);
     const tree = `if op > ${maxId} then ERR("bad opcode") end\n${buildTree(entries)}`;
@@ -744,6 +864,7 @@ function buildRuntime(opts) {
   code = code.split('@MMOD@').join(String(mMini.MOD));
   code = code.split('@MSTORE@').join(String(mMini.STORE));
   code = code.split('@ACOUNT@').join(acountLiteral);
+  code = code.split('@ENC@').join(encLiteral);
   code = mangle(code, map);
   code = code.split('@__GLOBALS__@').join(buildGlobalsCode(globals, map));
   code = code.split('@__DATA__@').join(buildDataCode(dataWords, map));
@@ -751,9 +872,10 @@ function buildRuntime(opts) {
   return code;
 }
 
-function applySlotOffsets(protos, rng) {
+function applySlotOffsets(protos, rng, vmSalts) {
   for (const proto of protos) {
-    const off = randInt(rng, 64);
+    const salt = vmSalts ? vmSalts[proto.vmId] : 0;
+    const off = randInt(rng, 64) + salt;
     proto.slotOffset = off;
     if (off === 0) continue;
     for (const inst of proto.code) {
@@ -941,11 +1063,23 @@ function transformTree(node, rng, opt) {
   if (node.type === 'Number') {
     if (opt.transforms && Number.isInteger(node.value) && node.value >= 256 && node.value <= 0x7fffffff) {
       const a = 1 + Math.floor(rng() * Math.min(255, node.value - 1));
+      const b = node.value - a;
+      const c = 2 + Math.floor(rng() * 6);
       return {
         type: 'Binary',
-        op: '+',
-        left: { type: 'Number', value: a, __lock: true },
-        right: { type: 'Number', value: node.value - a, __lock: true },
+        op: '//',
+        left: {
+          type: 'Binary',
+          op: '*',
+          left: {
+            type: 'Binary',
+            op: '+',
+            left: { type: 'Number', value: a, __lock: true },
+            right: { type: 'Number', value: b, __lock: true },
+          },
+          right: { type: 'Number', value: c, __lock: true },
+        },
+        right: { type: 'Number', value: c, __lock: true },
       };
     }
     return node;
@@ -1040,7 +1174,10 @@ function obfuscate(source, options = {}) {
   }
 
   const globals = collectGlobals(protos, opt.antiDebug, opt.strictAntiDebug);
-  applySlotOffsets(protos, rng);
+  const vmSalts = [];
+  for (let vi = 0; vi < opt.vms; vi++) vmSalts.push(randInt(rng, 32));
+  for (const proto of protos) proto.vmId = randInt(rng, opt.vms);
+  applySlotOffsets(protos, rng, vmSalts);
   if (opt.flatten) {
     for (const proto of protos) flattenProto(proto, rng);
   }
@@ -1050,18 +1187,25 @@ function obfuscate(source, options = {}) {
   const mainId = shuffled.mainId;
 
   const opMaps = [];
+  const encParams = [];
   for (let vi = 0; vi < opt.vms; vi++) {
     const ids = shuffle(OPCODES.map((_, i) => i), rng);
     const map = {};
     OPCODES.forEach((name, i) => { map[name] = ids[i]; });
     opMaps.push(map);
+    encParams.push({
+      bits: 5 + randInt(rng, 4),
+      msb: randInt(rng, 2),
+      chi: randInt(rng, 2),
+      mask: randInt(rng, 256),
+      rev: randInt(rng, 2),
+    });
   }
-  for (const proto of finalProtos) proto.vmId = randInt(rng, opt.vms);
 
   const rand32 = () => Math.floor(rng() * 0x100000000) >>> 0;
   const seed1 = rand32();
   const seed2 = rand32();
-  const blob = serializeBlob(finalProtos, opMaps, mainId, seed1, seed2, opt.pools, rng);
+  const blob = serializeBlob(finalProtos, opMaps, mainId, seed1, seed2, opt.pools, rng, encParams);
   const inner = rc4Bytes(blob, seed1);
   const outer = rc4Bytes(inner, seed2);
   const chk = checksumBytes(outer, seed2);
@@ -1074,6 +1218,7 @@ function obfuscate(source, options = {}) {
     seed2,
     chk,
     opMaps,
+    encParams,
     rng,
     antiDebug: opt.antiDebug,
     strictAntiDebug: opt.strictAntiDebug,
