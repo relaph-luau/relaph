@@ -8,7 +8,7 @@ const { Compiler, Label } = require('./compiler');
 const { flattenProto } = require('./flatten');
 
 const HEADER = `--[[
-This script was obfuscated with RELAPH v1.2.0, a free open-source luau obfuscator under MIT License. Support the volunteers who build Relaph in their free time by starring the repository: https://github.com/relaph-luau/relaph/
+This script was obfuscated with RELAPH v1.2.1, a free open-source luau obfuscator under MIT License. Support the volunteers who build Relaph in their free time by starring the repository: https://github.com/relaph-luau/relaph/
 #####################################################################
 #####################################################################
 #####################################################################
@@ -571,6 +571,37 @@ function mangle(src, map) {
   return out;
 }
 
+function mutateHandler(body, op, rng) {
+  const binOps = { ADD: '+', SUB: '-', MUL: '*' };
+  const immOps = { ADDI: '+', SUBI: '-', MULI: '*' };
+  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (binOps[op] && rng() < 0.5) {
+    const sym = binOps[op];
+    const K = 2 + randInt(rng, 8);
+    const fast = `(x ${sym} y) * (${K} // ${K})`;
+    const re = new RegExp(`regs\\[d\\] = regs\\[a\\] ${esc(sym)} regs\\[b\\]`);
+    if (re.test(body)) {
+      return body.replace(
+        re,
+        `local x = regs[a]\nlocal y = regs[b]\nif TY(x) == "number" and TY(y) == "number" then\n  regs[d] = ${fast}\nelse\n  regs[d] = x ${sym} y\nend`
+      );
+    }
+  }
+  if (immOps[op] && rng() < 0.5) {
+    const sym = immOps[op];
+    const K = 2 + randInt(rng, 8);
+    const fast = `(x ${sym} b) * (${K} // ${K})`;
+    const re = new RegExp(`regs\\[d\\] = regs\\[a\\] ${esc(sym)} b`);
+    if (re.test(body)) {
+      return body.replace(
+        re,
+        `local x = regs[a]\nif TY(x) == "number" then\n  regs[d] = ${fast}\nelse\n  regs[d] = x ${sym} b\nend`
+      );
+    }
+  }
+  return body;
+}
+
 function shuffleHandlerReads(body, rng) {
   const lines = body.split('\n');
   const isRead = (l) => /^local [A-Za-z_][A-Za-z0-9_]* = ins\[\d+\]$/.test(l);
@@ -801,6 +832,54 @@ function buildRuntime(opts) {
     return `if ${cond} then\n${a}\nelse\n${b}\nend`;
   }
 
+  function splitGroups(entries, count) {
+    const groups = [];
+    let i = 0;
+    for (let g = 0; g < count; g++) {
+      const remainingGroups = count - g;
+      const remaining = entries.length - i;
+      const maxSize = remaining - (remainingGroups - 1);
+      let size = g === count - 1 ? remaining : Math.max(1, Math.floor(remaining / remainingGroups) + randInt(rng, 3) - 1);
+      size = Math.min(size, maxSize);
+      groups.push(entries.slice(i, i + size));
+      i += size;
+    }
+    return groups;
+  }
+
+  function buildLinear(list) {
+    let s = '';
+    list.forEach((e, i) => {
+      s += `${i === 0 ? 'if' : 'elseif'} op == ${e.id} then\n${e.body}\n`;
+    });
+    s += 'else\nERR("bad opcode")\nend';
+    return s;
+  }
+
+  function buildDispatch(entries, topo) {
+    if (topo === 0) return `if op > ${maxId} then ERR("bad opcode") end\n${buildTree(entries)}`;
+    if (topo === 1) {
+      const count = Math.min(entries.length, 3 + randInt(rng, 3));
+      const groups = splitGroups(entries, count);
+      let s = `if op > ${maxId} then ERR("bad opcode") end\n`;
+      groups.forEach((g, i) => {
+        const last = i === groups.length - 1;
+        if (!last) s += `${i === 0 ? 'if' : 'elseif'} op <= ${g[g.length - 1].id} then\n${buildTree(g)}\n`;
+        else s += `else\n${buildTree(g)}\nend`;
+      });
+      return s;
+    }
+    const count = Math.min(entries.length, Math.max(2, Math.ceil(entries.length / 6)));
+    const groups = splitGroups(entries, count);
+    let s = `if op > ${maxId} then ERR("bad opcode") end\n`;
+    groups.forEach((g, i) => {
+      const last = i === groups.length - 1;
+      if (!last) s += `${i === 0 ? 'if' : 'elseif'} op <= ${g[g.length - 1].id} then\n${buildLinear(g)}\n`;
+      else s += `else\n${buildLinear(g)}\nend`;
+    });
+    return s;
+  }
+
   const acountTables = opMaps.map((opIds) => {
     const arr = new Array(OPCODES.length).fill(0);
     OPCODES.forEach((op) => {
@@ -824,14 +903,18 @@ function buildRuntime(opts) {
       hmap[name] = repl;
     }
     const entries = shuffle(
-      OPCODES.map((op) => ({
-        id: opIds[op],
-        body: mangle(shuffleHandlerReads(handlers[op], rng), hmap),
-        w: OP_WEIGHTS[op] || 1,
-      })),
+      OPCODES.map((op) => {
+        let body = mutateHandler(handlers[op], op, rng);
+        body = shuffleHandlerReads(body, rng);
+        return {
+          id: opIds[op],
+          body: mangle(body, hmap),
+          w: OP_WEIGHTS[op] || 1,
+        };
+      }),
       rng
     ).sort((a, b) => a.id - b.id);
-    const tree = `if op > ${maxId} then ERR("bad opcode") end\n${buildTree(entries)}`;
+    const tree = buildDispatch(entries, vi % 3);
     dispatch += `${vi === 0 ? 'if' : 'elseif'} vmId == ${vi} then\nwhile true do\nlocal ins = code[pc]\nif not ins then ERR("bad pc") end\npc = pc + 1\nlocal op = ins[1]\n${tree}\nend\n`;
   });
   dispatch += 'else\nERR("bad vm")\nend';
@@ -870,6 +953,42 @@ function buildRuntime(opts) {
   code = code.split('@__DATA__@').join(buildDataCode(dataWords, map));
   code = code.split('@__CH__@').join(chTableLiteral());
   return code;
+}
+
+function mbaPass(protos, rng) {
+  for (const proto of protos) {
+    const code = proto.code;
+    const labels = [];
+    for (const inst of code) {
+      for (const a of inst.args) if (a instanceof Label) labels.push(a);
+    }
+    const newCode = [];
+    const map = new Array(code.length);
+    for (let i = 0; i < code.length; i++) {
+      const inst = code[i];
+      map[i] = newCode.length;
+      if (inst.op === 'LOADI' && inst.args[1] >= 16) {
+        const d = inst.args[0];
+        const k = inst.args[1];
+        const a = 1 + randInt(rng, k - 1);
+        const b = k - a;
+        newCode.push({ op: 'LOADI', args: [d, a] });
+        newCode.push({ op: 'ADDI', args: [d, d, b] });
+        if (rng() < 0.5) {
+          const c = 2 + randInt(rng, 6);
+          newCode.push({ op: 'MULI', args: [d, d, c] });
+          newCode.push({ op: 'IDIVI', args: [d, d, c] });
+        }
+      } else {
+        newCode.push(inst);
+      }
+    }
+    const unique = new Set(labels);
+    const remap = new Map();
+    for (const lbl of unique) remap.set(lbl, lbl.pos);
+    for (const lbl of unique) lbl.pos = map[remap.get(lbl)];
+    proto.code = newCode;
+  }
 }
 
 function applySlotOffsets(protos, rng, vmSalts) {
@@ -1173,6 +1292,7 @@ function obfuscate(source, options = {}) {
     protos[0].consts.push('relaph-wm:' + String(options.watermark));
   }
 
+  mbaPass(protos, rng);
   const globals = collectGlobals(protos, opt.antiDebug, opt.strictAntiDebug);
   const vmSalts = [];
   for (let vi = 0; vi < opt.vms; vi++) vmSalts.push(randInt(rng, 32));

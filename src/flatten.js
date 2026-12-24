@@ -133,23 +133,82 @@ function flattenProto(proto, rng) {
     return out;
   });
 
-  const order = blocks.map((_, i) => i);
+  const finalBlocks = blocks.map((b, bi) => ({ state: stateIds[bi], insts: transformed[bi] }));
+  let nextState = blocks.length + 1;
+  const redirect = (insts, from, to) => {
+    for (const inst of insts) {
+      const a = inst.args;
+      switch (inst.op) {
+        case 'SET_STATE':
+          if (a[0] === from) a[0] = to;
+          break;
+        case 'BRANCH_IF_FALSE':
+        case 'BRANCH_IF_TRUE':
+          if (a[1] === from) a[1] = to;
+          break;
+        case 'FORINIT_S':
+        case 'FORSTEP_S':
+        case 'TFOR_S':
+          if (a[a.length - 1] === from) a[a.length - 1] = to;
+          break;
+        case 'BRANCH_IF_FALSE_CMP':
+        case 'BRANCH_IF_FALSE_CMPI':
+        case 'BRANCH_IF_TRUE_CMP':
+        case 'BRANCH_IF_TRUE_CMPI':
+          if (a[3] === from) a[3] = to;
+          break;
+        default:
+          break;
+      }
+    }
+  };
+  const trampCount = Math.min(blocks.length, 1 + Math.floor(rng() * Math.max(1, Math.floor(blocks.length / 3))));
+  const usedTramp = new Set();
+  for (let i = 0; i < trampCount; i++) {
+    const bi = Math.floor(rng() * blocks.length);
+    const sid = stateIds[bi];
+    if (usedTramp.has(sid)) continue;
+    usedTramp.add(sid);
+    const t = nextState++;
+    for (const blk of finalBlocks) redirect(blk.insts, sid, t);
+    finalBlocks.push({ state: t, insts: [{ op: 'SET_STATE', args: [sid] }, { op: 'BRANCH', args: [] }] });
+  }
+  const decoyCount = 1 + Math.floor(rng() * 2);
+  for (let i = 0; i < decoyCount; i++) {
+    const d = nextState++;
+    const r1 = 1 + Math.floor(rng() * 16);
+    const r2 = 1 + Math.floor(rng() * 16);
+    const a = Math.floor(rng() * 4096);
+    const b = Math.floor(rng() * 4096);
+    const target = stateIds[Math.floor(rng() * stateIds.length)];
+    finalBlocks.push({
+      state: d,
+      insts: [
+        { op: 'LOADI', args: [r1, a] },
+        { op: 'LOADI', args: [r2, b] },
+        { op: 'ADD', args: [r1, r1, r2] },
+        { op: 'SET_STATE', args: [target] },
+        { op: 'BRANCH', args: [] },
+      ],
+    });
+  }
+  const order = finalBlocks.map((_, i) => i);
   for (let i = order.length - 1; i > 0; i--) {
     const j = Math.floor(rng() * (i + 1));
     [order[i], order[j]] = [order[j], order[i]];
   }
   const newCode = [];
-  const startLabels = new Array(blocks.length);
+  const startLabels = new Array(finalBlocks.length);
   for (const bi of order) {
     startLabels[bi] = new Label();
     startLabels[bi].pos = newCode.length;
-    for (const inst of transformed[bi]) newCode.push(inst);
+    for (const inst of finalBlocks[bi].insts) newCode.push(inst);
   }
 
   proto.code = newCode;
   proto.flat = true;
   proto.entryState = stateIds[0];
-  proto.btab = stateIds.map((id, bi) => ({ state: id, label: startLabels[bi] }));
+  proto.btab = finalBlocks.map((b, bi) => ({ state: b.state, label: startLabels[bi] }));
 }
 
 module.exports = { flattenProto };

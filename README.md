@@ -1,4 +1,4 @@
-# RELAPH v1.2.0 - A FREE, OPEN-SOURCE LUAU OBFUSCATOR (MIT LICENSE)
+# RELAPH v1.2.1 - A FREE, OPEN-SOURCE LUAU OBFUSCATOR (MIT LICENSE)
 ## Relaph is a fully free, open-source register-VM Luau obfuscator licensed under the MIT License ([`LICENSE`](https://raw.githubusercontent.com/relaph-luau/relaph/main/LICENSE)).
 
 ### Key Features
