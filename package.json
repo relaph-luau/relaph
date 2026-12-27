@@ -1,6 +1,6 @@
 {
   "name": "@relaph-luau/relaph",
-  "version": "1.2.3",
+  "version": "1.2.4",
   "description": "Luraph-style register VM Luau obfuscator",
   "type": "commonjs",
   "main": "src/emitter.js",

@@ -10,7 +10,7 @@ const { flattenProto } = require('./flatten');
 const { expandMacros } = require('./macros');
 
 const HEADER = `--[[
-This script was obfuscated with RELAPH v1.2.3, a free open-source luau obfuscator under MIT License. Support the volunteers who build Relaph in their free time by starring the repository: https://github.com/relaph-luau/relaph/
+This script was obfuscated with RELAPH v1.2.4, a free open-source luau obfuscator under MIT License. Support the volunteers who build Relaph in their free time by starring the repository: https://github.com/relaph-luau/relaph/
 #####################################################################
 #####################################################################
 #####################################################################
@@ -124,7 +124,7 @@ const CONST_OPERANDS = {
 };
 
 const MANGLE_NAMES = [
-  'TY', 'UNPACK', 'PACK', 'SMETA', 'NEXT', 'GETMT', 'RAWGET', 'ERR', 'TRAP', 'GGET', 'GSET',
+  'TY', 'UNPACK', 'PACK', 'SMETA', 'NEXT', 'GETMT', 'RAWGET', 'RAEQUAL', 'ERR', 'TRAP', 'GGET', 'GSET',
   'NBYTES', 'DATA', 'CH', 'XT', 'row', 'a', 'b', 'aa', 'bb', 'r', 'bit', 'x', 'y', 'bytes', 'nw',
   'ci', 'chunk', 'wi', 'w', 'b0', 'b1', 'b2', 'b3', 'nbytes', 'seed1', 'seed2', 'h', 'i', 'RC4DEC',
   'buf', 'sd', 'n', 'key', 'st', 'S', 'j', 'ii', 'jj', 'k', 'kb', 'lo', 'hi', 'seed', 'join', 't',
@@ -816,7 +816,7 @@ function buildAntiDebug(globals, trapMode, strict) {
   const lines = [];
   lines.push(
     `if TY(UNPACK) ~= "function" or TY(PACK) ~= "function" or TY(SMETA) ~= "function" or TY(NEXT) ~= "function" ` +
-    `or TY(GETMT) ~= "function" or TY(RAWGET) ~= "function" or TY(TY) ~= "function" or TY(ERR) ~= "function" then ${fail} end`
+    `or TY(GETMT) ~= "function" or TY(RAWGET) ~= "function" or TY(RAEQUAL) ~= "function" or TY(TY) ~= "function" or TY(ERR) ~= "function" then ${fail} end`
   );
   lines.push('do');
   lines.push(`  local pc = ${g('pcall')}`);

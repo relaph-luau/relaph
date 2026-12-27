@@ -5,6 +5,7 @@ local SMETA = setmetatable
 local NEXT = next
 local GETMT = getmetatable
 local RAWGET = rawget
+local RAEQUAL = rawequal
 local BX = bit32.bxor
 local BL = bit32.lshift
 local BR = bit32.rshift

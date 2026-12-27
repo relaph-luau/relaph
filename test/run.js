@@ -248,6 +248,39 @@ if (!only) {
   const pfr = runLuau(pfp);
   metaChecks.push(['userdata logging proxy environment trapped', pfr.status !== 0]);
 
+  const robloxRealish = [
+    'local workspace = newproxy(true)',
+    'local players = newproxy(true)',
+    'local game = newproxy(true)',
+    'local function setup(ud, kind)',
+    '  local mt = getmetatable(ud)',
+    '  mt.__index = function(self, k)',
+    '    if k == "Workspace" then return workspace end',
+    '    if k == "Players" then return players end',
+    '    if k == "GetService" then',
+    '      return function(self2, svc)',
+    '        if svc == "Workspace" then return workspace end',
+    '        if svc == "Players" then return players end',
+    '        return nil',
+    '      end',
+    '    end',
+    '    if k == "Name" then return kind end',
+    '    return nil',
+    '  end',
+    'end',
+    'setup(game, "Game")',
+    'setup(workspace, "Workspace")',
+    'setup(players, "Players")',
+    'local function typeof(v)',
+    '  if v == game or v == workspace or v == players then return "Instance" end',
+    '  return type(v)',
+    'end',
+  ].join('\n') + '\n';
+  const rrp = path.join(outDir, 'roblox-realish.obf.luau');
+  fs.writeFileSync(rrp, Buffer.from(robloxRealish + guarded.code, 'latin1'));
+  const rrr = runLuau(rrp);
+  metaChecks.push(['userdata roblox-like environment passes checks', rrr.status === 0 && rrr.stdout === orig01.stdout]);
+
   const prelude2 = [
     'local _rt = table',
     'local table = {}',
