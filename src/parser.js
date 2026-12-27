@@ -537,7 +537,7 @@ class Parser {
     }
     if (t.type === 'name') {
       this.next();
-      return { type: 'Name', name: t.value };
+      return { type: 'Name', name: t.value, line: t.line };
     }
     if (t.type === 'op' && t.value === '...') {
       this.next();

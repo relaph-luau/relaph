@@ -17,7 +17,7 @@ const JUMP_INFO = {
 
 const RET_OPS = new Set(['RETURN', 'RETURNM']);
 
-function flattenProto(proto, rng) {
+function flattenProto(proto, rng, nest) {
   const code = proto.code;
   const n = code.length;
   if (n === 0) return;
@@ -55,11 +55,16 @@ function flattenProto(proto, rng) {
     for (let i = b.start; i < b.start + b.insts.length; i++) blockOfInst.set(i, bi);
   });
 
-  const stateIds = blocks.map((_, i) => i + 1);
-  for (let i = stateIds.length - 1; i > 0; i--) {
-    const j = Math.floor(rng() * (i + 1));
-    [stateIds[i], stateIds[j]] = [stateIds[j], stateIds[i]];
-  }
+  const usedState = new Set();
+  const newState = () => {
+    let id;
+    do {
+      id = 1 + Math.floor(rng() * 0x3fffffff);
+    } while (usedState.has(id));
+    usedState.add(id);
+    return id;
+  };
+  const stateIds = blocks.map(() => newState());
 
   const fallthroughOf = (bi) => {
     const lastIdx = blocks[bi].start + blocks[bi].insts.length - 1;
@@ -134,7 +139,6 @@ function flattenProto(proto, rng) {
   });
 
   const finalBlocks = blocks.map((b, bi) => ({ state: stateIds[bi], insts: transformed[bi] }));
-  let nextState = blocks.length + 1;
   const redirect = (insts, from, to) => {
     for (const inst of insts) {
       const a = inst.args;
@@ -169,13 +173,19 @@ function flattenProto(proto, rng) {
     const sid = stateIds[bi];
     if (usedTramp.has(sid)) continue;
     usedTramp.add(sid);
-    const t = nextState++;
-    for (const blk of finalBlocks) redirect(blk.insts, sid, t);
-    finalBlocks.push({ state: t, insts: [{ op: 'SET_STATE', args: [sid] }, { op: 'BRANCH', args: [] }] });
+    const layers = Math.max(0, nest === undefined ? 1 : nest);
+    if (layers === 0) continue;
+    const chain = [];
+    for (let j = 0; j < layers; j++) chain.push(newState());
+    for (const blk of finalBlocks) redirect(blk.insts, sid, chain[0]);
+    for (let j = 0; j < chain.length; j++) {
+      const next = j + 1 < chain.length ? chain[j + 1] : sid;
+      finalBlocks.push({ state: chain[j], insts: [{ op: 'SET_STATE', args: [next] }, { op: 'BRANCH', args: [] }] });
+    }
   }
   const decoyCount = 1 + Math.floor(rng() * 2);
   for (let i = 0; i < decoyCount; i++) {
-    const d = nextState++;
+    const d = newState();
     const r1 = 1 + Math.floor(rng() * 16);
     const r2 = 1 + Math.floor(rng() * 16);
     const a = Math.floor(rng() * 4096);
@@ -197,6 +207,38 @@ function flattenProto(proto, rng) {
     const j = Math.floor(rng() * (i + 1));
     [order[i], order[j]] = [order[j], order[i]];
   }
+  let stateKey;
+  do {
+    stateKey = 1 + Math.floor(rng() * 0x3ffffffe);
+  } while (usedState.has(stateKey));
+  const encState = (v) => (v ^ stateKey) >>> 0;
+  for (const blk of finalBlocks) {
+    for (const inst of blk.insts) {
+      const a = inst.args;
+      switch (inst.op) {
+        case 'SET_STATE':
+          a[0] = encState(a[0]);
+          break;
+        case 'BRANCH_IF_FALSE':
+        case 'BRANCH_IF_TRUE':
+          a[1] = encState(a[1]);
+          break;
+        case 'BRANCH_IF_FALSE_CMP':
+        case 'BRANCH_IF_FALSE_CMPI':
+        case 'BRANCH_IF_TRUE_CMP':
+        case 'BRANCH_IF_TRUE_CMPI':
+          a[3] = encState(a[3]);
+          break;
+        case 'FORINIT_S':
+        case 'FORSTEP_S':
+        case 'TFOR_S':
+          a[a.length - 1] = encState(a[a.length - 1]);
+          break;
+        default:
+          break;
+      }
+    }
+  }
   const newCode = [];
   const startLabels = new Array(finalBlocks.length);
   for (const bi of order) {
@@ -207,8 +249,9 @@ function flattenProto(proto, rng) {
 
   proto.code = newCode;
   proto.flat = true;
-  proto.entryState = stateIds[0];
-  proto.btab = finalBlocks.map((b, bi) => ({ state: b.state, label: startLabels[bi] }));
+  proto.stateKey = stateKey;
+  proto.entryState = encState(stateIds[0]);
+  proto.btab = finalBlocks.map((b, bi) => ({ state: encState(b.state), label: startLabels[bi] }));
 }
 
 module.exports = { flattenProto };

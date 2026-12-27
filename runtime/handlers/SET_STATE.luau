@@ -1,1 +1,1 @@
-state = ins[2]
+state = BX(ins[2], skey)

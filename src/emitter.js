@@ -4,11 +4,13 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { Parser } = require('./parser');
+const { Lexer } = require('./lexer');
 const { Compiler, Label } = require('./compiler');
 const { flattenProto } = require('./flatten');
+const { expandMacros } = require('./macros');
 
 const HEADER = `--[[
-This script was obfuscated with RELAPH v1.2.1, a free open-source luau obfuscator under MIT License. Support the volunteers who build Relaph in their free time by starring the repository: https://github.com/relaph-luau/relaph/
+This script was obfuscated with RELAPH v1.2.2, a free open-source luau obfuscator under MIT License. Support the volunteers who build Relaph in their free time by starring the repository: https://github.com/relaph-luau/relaph/
 #####################################################################
 #####################################################################
 #####################################################################
@@ -142,13 +144,18 @@ const MANGLE_NAMES = [
   'totalBits', 'bitPos', 'readBits', 'readVal', 'byteIdx', 'bitIdx', 'bit', 'nbits', 'data', 'cont',
   'nins', 'cstart2', 'csplit', 'ckey', 'addPool', 'cp1', 'cp2', 'start1', 'start2', 'split', 'p1', 'p2',
   'st1', 'st2', 'pool1', 'pool2', 'off1', 'off2', 'cr', 'co', 'cok', 'cv', 'cok2', 'cv2',
-  'pa', 'pb', 'gf', 'gtest',
+  'pa', 'pb', 'gf', 'gtest', 'BX', 'BL', 'BR', 'BO', 'ROTL', 'QR', 'CHACHA', 'kw', 'nw',
+  'block', 'counter', 'bi', 'o', 'STRS', 'SDATA', 'SKEY', 'si', 'entry', 'SKEY',
+  'stateKey', 'skey', 'exec', 'BA', 'BRR', 'M32', 'SHAK', 'SHAH', 'SHAC', 'SHAPAD', 'HMACBLK',
+  'HMAC', 'ipad', 'opad', 'keyb', 'ks', 'okh', 'nblk', 'blen', 'seed2o', 'S0', 'S1', 'ch',
+  'maj', 't1', 't2', 'full', 'rem', 'tail', 'tail2', 'padLen', 'H', 'H2', 'dig', 's0', 's1',
+  'LIVE', 'pc2',
 ];
 
 const PRESETS = {
-  fast: { flatten: false, junk: false, vms: 1, antiDebug: true },
-  balanced: { flatten: true, junk: true, vms: 2, antiDebug: true },
-  max: { flatten: true, junk: true, vms: 3, antiDebug: true },
+  fast: { flatten: false, junk: false, vms: 1, antiDebug: true, expand: 0 },
+  balanced: { flatten: true, junk: true, vms: 2, antiDebug: true, expand: 0 },
+  max: { flatten: true, junk: true, vms: 3, antiDebug: true, expand: 131072 },
 };
 
 const HANDLER_LOCAL_NAMES = [
@@ -323,11 +330,50 @@ function encodeProtoCode(proto, opIds, enc) {
   return bw.toBytes();
 }
 
-function serializeBlob(protos, opMaps, mainId, codeSeed, codeSeed2, poolCount, rng, encParams) {
+function serializeBlob(protos, opMaps, mainId, codeSeed, codeSeed2, poolCount, rng, encParams, watermark) {
   const w = new ByteWriter();
   w.varint(protos.length);
   w.varint(mainId);
   for (const proto of protos) {
+    if (proto.decoy) {
+      w.varint(proto.fnId);
+      w.varint(proto.maxLocals);
+      w.varint(proto.slotOffset);
+      w.varint(proto.nparams);
+      w.varint(proto.isVararg ? 1 : 0);
+      w.varint(proto.vmId || 0);
+      w.varint(proto.flat ? 1 : 0);
+      w.varint(proto.flat ? proto.entryState : 0);
+      w.varint(proto.flat ? proto.stateKey : 0);
+      w.varint(proto.upvals.length);
+      for (const up of proto.upvals) {
+        w.u8(up.kind);
+        w.varint(up.idx);
+      }
+      w.varint(proto.btab.length);
+      for (const ent of proto.btab) {
+        w.varint(ent.state);
+        w.varint(ent.toff);
+      }
+      const masked = proto.rawBytes.map((b, idx) => {
+        const x = b ^ ((proto.fnId * 53 + (idx + 1) * 97 + codeSeed2) % 256);
+        return (x + ((proto.fnId * 37 + (idx + 1) * 131 + codeSeed) % 256)) % 256;
+      });
+      w.varint(masked.length);
+      w.raw(masked);
+      w.varint(checksumBytes(masked, proto.fnId));
+      w.varint(proto.nins || 1);
+      w.varint(proto.consts.length);
+      for (const c of proto.consts) {
+        w.u8(2);
+        w.varint(c.p1);
+        w.varint(c.p2);
+        w.varint(c.key);
+        w.varint(c.split);
+        w.raw(c.bytes);
+      }
+      continue;
+    }
     const vmId = proto.vmId || 0;
     const opIds = opMaps[vmId];
     if (!opIds) throw new Error(`missing opcode map for vm ${vmId}`);
@@ -342,6 +388,7 @@ function serializeBlob(protos, opMaps, mainId, codeSeed, codeSeed2, poolCount, r
     w.varint(vmId);
     w.varint(flat);
     w.varint(flat ? proto.entryState : 0);
+    w.varint(flat ? (proto.stateKey || 0) : 0);
     w.varint(proto.upvals.length);
     for (const up of proto.upvals) {
       w.u8(up.kind);
@@ -402,32 +449,83 @@ function serializeBlob(protos, opMaps, mainId, codeSeed, codeSeed2, poolCount, r
       }
     }
   }
+  if (watermark != null && String(watermark).length > 0) {
+    const wm = Buffer.from('relaph-wm:' + String(watermark), 'utf8');
+    w.raw(wm);
+  }
   return w.bytes;
 }
 
-function rc4Bytes(bytes, seed) {
-  const key = new Array(16);
+function rotl32(x, n) {
+  return ((x << n) | (x >>> (32 - n))) >>> 0;
+}
+
+function chachaQr(x, a, b, c, d) {
+  x[a] = (x[a] + x[b]) >>> 0;
+  x[d] = rotl32((x[d] ^ x[a]) >>> 0, 16);
+  x[c] = (x[c] + x[d]) >>> 0;
+  x[b] = rotl32((x[b] ^ x[c]) >>> 0, 12);
+  x[a] = (x[a] + x[b]) >>> 0;
+  x[d] = rotl32((x[d] ^ x[a]) >>> 0, 8);
+  x[c] = (x[c] + x[d]) >>> 0;
+  x[b] = rotl32((x[b] ^ x[c]) >>> 0, 7);
+}
+
+function chacha20Bytes(bytes, seed) {
+  const kb = new Array(44);
   let st = seed >>> 0;
-  for (let i = 0; i < 16; i++) {
+  for (let i = 0; i < 44; i++) {
     st = (Math.imul(st, 1664525) + 1013904223) >>> 0;
-    key[i] = (st >>> 24) & 255;
+    kb[i] = (st >>> 24) & 255;
   }
-  const S = new Array(256);
-  for (let i = 0; i < 256; i++) S[i] = i;
-  let j = 0;
-  for (let i = 0; i < 256; i++) {
-    j = (j + S[i] + key[i % 16]) & 255;
-    const tmp = S[i]; S[i] = S[j]; S[j] = tmp;
+  const kw = [];
+  for (let i = 0; i < 8; i++) {
+    const o = i * 4;
+    kw.push((kb[o] + kb[o + 1] * 256 + kb[o + 2] * 65536 + kb[o + 3] * 16777216) >>> 0);
   }
+  const nw = [];
+  for (let i = 0; i < 3; i++) {
+    const o = 32 + i * 4;
+    nw.push((kb[o] + kb[o + 1] * 256 + kb[o + 2] * 65536 + kb[o + 3] * 16777216) >>> 0);
+  }
+  const state = new Uint32Array(16);
+  state[0] = 0x61707865;
+  state[1] = 0x3320646e;
+  state[2] = 0x79622d32;
+  state[3] = 0x6b206574;
+  for (let i = 0; i < 8; i++) state[4 + i] = kw[i];
+  state[12] = 0;
+  state[13] = nw[0];
+  state[14] = nw[1];
+  state[15] = nw[2];
+  const x = new Uint32Array(16);
+  const block = new Uint8Array(64);
   const out = new Array(bytes.length);
-  let ii = 0;
-  j = 0;
-  for (let k = 0; k < bytes.length; k++) {
-    ii = (ii + 1) & 255;
-    j = (j + S[ii]) & 255;
-    const tmp = S[ii]; S[ii] = S[j]; S[j] = tmp;
-    const kb = S[(S[ii] + S[j]) & 255];
-    out[k] = bytes[k] ^ kb;
+  let counter = 0;
+  for (let pos = 0; pos < bytes.length; pos++) {
+    if ((pos & 63) === 0) {
+      state[12] = counter >>> 0;
+      counter++;
+      for (let i = 0; i < 16; i++) x[i] = state[i];
+      for (let r = 0; r < 10; r++) {
+        chachaQr(x, 0, 4, 8, 12);
+        chachaQr(x, 1, 5, 9, 13);
+        chachaQr(x, 2, 6, 10, 14);
+        chachaQr(x, 3, 7, 11, 15);
+        chachaQr(x, 0, 5, 10, 15);
+        chachaQr(x, 1, 6, 11, 12);
+        chachaQr(x, 2, 7, 8, 13);
+        chachaQr(x, 3, 4, 9, 14);
+      }
+      for (let i = 0; i < 16; i++) {
+        const w = (x[i] + state[i]) >>> 0;
+        block[i * 4] = w & 255;
+        block[i * 4 + 1] = (w >>> 8) & 255;
+        block[i * 4 + 2] = (w >>> 16) & 255;
+        block[i * 4 + 3] = (w >>> 24) & 255;
+      }
+    }
+    out[pos] = bytes[pos] ^ block[pos & 63];
   }
   return out;
 }
@@ -436,6 +534,34 @@ function checksumBytes(bytes, seed) {
   let h = seed >>> 0;
   for (let i = 0; i < bytes.length; i++) h = (Math.imul(h, 33) + bytes[i]) >>> 0;
   return h;
+}
+
+function deriveHmacKey(seed1, seed2, chk) {
+  let ks = ((seed1 ^ seed2) ^ chk) >>> 0;
+  const key = new Array(32);
+  for (let i = 0; i < 32; i++) {
+    ks = (Math.imul(ks, 1664525) + 1013904223) >>> 0;
+    key[i] = (ks >>> 24) & 255;
+  }
+  return key;
+}
+
+function hmacBlockTags(bytes, key, blockSize) {
+  const keyBuf = Buffer.from(key);
+  const tags = [];
+  for (let start = 0; start < bytes.length; start += blockSize) {
+    const end = Math.min(bytes.length, start + blockSize);
+    const digest = crypto.createHmac('sha256', keyBuf).update(Buffer.from(bytes.slice(start, end))).digest();
+    const words = [];
+    for (let i = 0; i < 8; i++) words.push(digest.readUInt32BE(i * 4));
+    tags.push(words);
+  }
+  return tags;
+}
+
+function buildHmacCode(tags, map) {
+  if (!tags.length) return '{}';
+  return '{' + tags.map((w) => '{' + w.join(',') + '}').join(',') + '}';
 }
 
 function packWords(bytes) {
@@ -626,6 +752,49 @@ function shuffleHandlerReads(body, rng) {
   return lines.join('\n');
 }
 
+function encryptRuntimeStrings(code, rng, strsName) {
+  const n = code.length;
+  const ids = new Map();
+  const entries = [];
+  let out = '';
+  let i = 0;
+  while (i < n) {
+    const c = code[i];
+    if (c === '"' || c === "'") {
+      let j = i + 1;
+      while (j < n) {
+        if (code[j] === '\\') { j += 2; continue; }
+        if (code[j] === c) { j++; break; }
+        j++;
+      }
+      const token = code.slice(i, j);
+      const value = new Lexer(token).lex()[0].value;
+      let id = ids.get(value);
+      if (id === undefined) {
+        entries.push(value);
+        id = entries.length;
+        ids.set(value, id);
+      }
+      out += `${strsName}[${id}]`;
+      i = j;
+      continue;
+    }
+    out += c;
+    i++;
+  }
+  const skey = 1 + randInt(rng, 255);
+  const entryStrs = entries.map((val, idx) => {
+    const bytes = Buffer.from(val, 'latin1');
+    const parts = [String(bytes.length)];
+    for (let q = 0; q < bytes.length; q++) {
+      const p = (bytes[q] + (((q + 1) * 37 + skey * 53 + (idx + 1) * 11) % 256)) % 256;
+      parts.push(String(p));
+    }
+    return '{' + parts.join(',') + '}';
+  });
+  return { code: out, skey, poolLiteral: '{' + entryStrs.join(',') + '}' };
+}
+
 function loadRuntime() {
   const dir = path.join(__dirname, '..', 'runtime');
   const handlers = {};
@@ -758,6 +927,16 @@ function buildAntiDebug(globals, trapMode, strict) {
     for (const name of EXPLOIT_GLOBALS) {
       lines.push(`  if ${g(name)} ~= nil then ${fail} end`);
     }
+    lines.push('  LIVE = function()');
+    lines.push(`    local dbg = ${g('debug')}`);
+    lines.push('    if TY(dbg) == "table" then');
+    lines.push(`      if dbg.sethook ~= nil or dbg.gethook ~= nil or dbg.getinfo ~= nil then ${fail} end`);
+    lines.push(`      if TY(dbg.info) == "function" and dbg.info(pc, "s") ~= "[C]" then ${fail} end`);
+    lines.push('    end');
+    lines.push(`    local pc2 = ${g('pcall')}`);
+    lines.push(`    if TY(pc2) ~= "function" or TY(UNPACK) ~= "function" or TY(PACK) ~= "function" then ${fail} end`);
+    lines.push(`    if ${g('getgenv')} ~= nil then ${fail} end`);
+    lines.push('  end');
   }
   lines.push('end');
   return lines.join('\n');
@@ -788,8 +967,126 @@ function buildDataCode(words, map) {
   return lines.join('\n');
 }
 
+function obfuscateNumbers(src, rng) {
+  const n = src.length;
+  let i = 0;
+  let out = '';
+  function hx(v) {
+    let s = Math.floor(v).toString(16);
+    if (rng() < 0.5) s = s.toUpperCase();
+    return '0x' + s;
+  }
+  function makeExpr(v) {
+    const pick = randInt(rng, 4);
+    if (v === 0) {
+      const a = 1 + randInt(rng, 0xffffff);
+      return '(' + hx(a) + '-' + hx(a) + ')';
+    }
+    if (pick === 0) {
+      const a = randInt(rng, 0xffffff);
+      return '(' + hx(v + a) + '-' + hx(a) + ')';
+    }
+    if (pick === 1) {
+      const k = 2 + randInt(rng, 14);
+      const q = Math.floor(v / k);
+      const r = v - q * k;
+      const a = randInt(rng, 0xffff);
+      return '((' + hx(q + a) + '-' + hx(a) + ')*' + hx(k) + '+' + hx(r) + ')';
+    }
+    if (pick === 2) {
+      const a = 1 + randInt(rng, 0xffff);
+      return '(' + hx(v + 2 * a) + '-' + hx(a) + '-' + hx(a) + ')';
+    }
+    const a = 2 + randInt(rng, 13);
+    const q = Math.floor(v / a);
+    const r = v - q * a;
+    return '(' + hx(a) + '*' + hx(q) + '+' + hx(r) + ')';
+  }
+  while (i < n) {
+    const c = src[i];
+    if (c === '"' || c === "'") {
+      let j = i + 1;
+      while (j < n) {
+        if (src[j] === '\\') { j += 2; continue; }
+        if (src[j] === c) { j++; break; }
+        j++;
+      }
+      out += src.slice(i, j);
+      i = j;
+      continue;
+    }
+    if (c === '[') {
+      const m = /^\[(=*)\[/.exec(src.slice(i, i + 16));
+      if (m) {
+        const close = ']' + m[1] + ']';
+        const end = src.indexOf(close, i + m[0].length);
+        if (end >= 0) {
+          out += src.slice(i, end + close.length);
+          i = end + close.length;
+          continue;
+        }
+      }
+    }
+    if (c === '-' && src[i + 1] === '-') {
+      let j = src.indexOf('\n', i);
+      if (j < 0) j = n;
+      out += src.slice(i, j);
+      i = j;
+      continue;
+    }
+    if (/[A-Za-z_]/.test(c)) {
+      let j = i + 1;
+      while (j < n && /[A-Za-z0-9_]/.test(src[j])) j++;
+      out += src.slice(i, j);
+      i = j;
+      continue;
+    }
+    if (/[0-9]/.test(c) || (c === '.' && /[0-9]/.test(src[i + 1] || ''))) {
+      let j = i;
+      let isHex = false;
+      if (src[j] === '0' && (src[j + 1] === 'x' || src[j + 1] === 'X')) {
+        isHex = true;
+        j += 2;
+        while (j < n && /[0-9a-fA-F_]/.test(src[j])) j++;
+      } else {
+        while (j < n && /[0-9_]/.test(src[j])) j++;
+        if (src[j] === '.' && src[j + 1] !== '.') {
+          j++;
+          while (j < n && /[0-9_]/.test(src[j])) j++;
+        }
+        if (src[j] === 'e' || src[j] === 'E') {
+          let k = j + 1;
+          if (src[k] === '+' || src[k] === '-') k++;
+          if (/[0-9]/.test(src[k] || '')) {
+            j = k;
+            while (j < n && /[0-9_]/.test(src[j])) j++;
+          }
+        }
+      }
+      const raw = src.slice(i, j);
+      const clean = raw.replace(/_/g, '');
+      let value = NaN;
+      if (isHex) {
+        value = parseInt(clean.slice(2), 16);
+      } else if (!clean.includes('.') && !clean.includes('e') && !clean.includes('E')) {
+        value = Number(clean);
+      }
+      if (Number.isSafeInteger(value) && value >= 0) {
+        out += makeExpr(value);
+      } else {
+        out += raw;
+      }
+      i = j;
+      continue;
+    }
+    out += c;
+    i++;
+  }
+  return out;
+}
+
 function buildRuntime(opts) {
-  const { dataWords, nbytes, seed1, seed2, chk, opMaps, encParams, rng, antiDebug, strictAntiDebug, globals, trapMode } = opts;
+  const { dataWords, nbytes, seed1, seed2, chk, opMaps, encParams, rng, antiDebug, strictAntiDebug, globals, trapMode, vmSharding, hmacTags, numberObfuscation } = opts;
   const { vm, handlers } = loadRuntime();
   for (const op of OPCODES) {
     if (!handlers[op]) throw new Error(`missing VM handler for ${op}`);
@@ -891,6 +1188,7 @@ function buildRuntime(opts) {
   const acountLiteral = '{' + acountTables.join(',') + '}';
   const encLiteral = '{' + encParams.map((e) => `{${e.bits},${e.msb},${e.chi},${e.mask},${e.rev}}`).join(',') + '}';
 
+  const liveCheck = strictAntiDebug ? 'if LIVE ~= nil and pc % 2048 == 0 then LIVE() end\n' : '';
   let dispatch = '';
   opMaps.forEach((opIds, vi) => {
     const hmap = {};
@@ -915,9 +1213,12 @@ function buildRuntime(opts) {
       rng
     ).sort((a, b) => a.id - b.id);
     const tree = buildDispatch(entries, vi % 3);
-    dispatch += `${vi === 0 ? 'if' : 'elseif'} vmId == ${vi} then\nwhile true do\nlocal ins = code[pc]\nif not ins then ERR("bad pc") end\npc = pc + 1\nlocal op = ins[1]\n${tree}\nend\n`;
+    dispatch += `${vi === 0 ? 'if' : 'elseif'} vmId == ${vi} then\nwhile true do\n${liveCheck}local ins = code[pc]\nif not ins then ERR("bad pc") end\npc = pc + 1\nlocal op = ins[1]\n${tree}\nend\n`;
   });
   dispatch += 'else\nERR("bad vm")\nend';
+  if (vmSharding) {
+    dispatch = `local function exec(pr, regs, code, consts, ups, pc, state, btab, skey, vmId)\nlocal multi = 0\n${dispatch}\nend\nreturn exec(pr, regs, code, consts, ups, pc, state, btab, skey, vmId)`;
+  }
 
   let code = vm;
   code = code.split('@DISPATCH@').join(dispatch);
@@ -949,8 +1250,15 @@ function buildRuntime(opts) {
   code = code.split('@ACOUNT@').join(acountLiteral);
   code = code.split('@ENC@').join(encLiteral);
   code = mangle(code, map);
+  if (numberObfuscation) code = obfuscateNumbers(code, rng);
   code = code.split('@__GLOBALS__@').join(buildGlobalsCode(globals, map));
   code = code.split('@__DATA__@').join(buildDataCode(dataWords, map));
+  code = code.split('@__HMAC__@').join(buildHmacCode(hmacTags || [], map));
+  const strs = encryptRuntimeStrings(code, rng, map.STRS);
+  code = strs.code;
+  code = code.split('@__SDATA__@').join(strs.poolLiteral);
+  code = code.split('@__SKEY__@').join(String(strs.skey));
+  code = code.split('@__EMPTYSTR__@').join('""');
   code = code.split('@__CH__@').join(chTableLiteral());
   return code;
 }
@@ -1163,13 +1471,22 @@ function minifyLua(src) {
   return out;
 }
 
+function wrapLayers(code, layers, rng) {
+  let out = code;
+  for (let i = 0; i < layers; i++) {
+    const tbl = '_0x' + randInt(rng, 0x10000).toString(16).padStart(4, '0');
+    const key = 1 + randInt(rng, 0xffff);
+    const a = 1 + randInt(rng, 0xffff);
+    const keyExpr = `(0x${(key + a).toString(16)}-0x${a.toString(16)})`;
+    out = `return(function(...)local ${tbl}={}${tbl}[${keyExpr}]=function(...)\n${out}\nend;return ${tbl}[${keyExpr}](...)end)(...)`;
+  }
+  return out;
+}
+
 function outlineChunk(chunk) {
   const fn = { type: 'Function', params: [], isVararg: true, body: chunk.body };
-  const call = {
-    type: 'CallStmt',
-    expr: { type: 'Call', callee: fn, method: null, args: [{ type: 'Vararg' }] },
-  };
-  return { type: 'Chunk', body: [call] };
+  const call = { type: 'Call', callee: fn, method: null, args: [{ type: 'Vararg' }] };
+  return { type: 'Chunk', body: [{ type: 'Return', values: [call] }] };
 }
 
 function transformTree(node, rng, opt) {
@@ -1256,12 +1573,30 @@ function resolveOptions(options) {
   if (!preset) throw new Error(`unknown preset '${presetName}'`);
   const opt = { ...preset };
   if (options.flatten !== undefined) opt.flatten = !!options.flatten;
+  if (options.flatten === undefined && options.cff !== undefined) opt.flatten = !!options.cff;
   if (options.junk !== undefined) opt.junk = !!options.junk;
   if (options.antiDebug !== undefined) opt.antiDebug = !!options.antiDebug;
   opt.strictAntiDebug = !!options.strictAntiDebug;
   opt.outline = options.outline !== undefined ? !!options.outline : true;
   opt.transforms = options.transforms !== undefined ? !!options.transforms : true;
   opt.minify = options.minify !== undefined ? !!options.minify : true;
+  opt.numberObfuscation = options.numberObfuscation !== undefined ? !!options.numberObfuscation : true;
+  opt.vmSharding = !!options.vmSharding;
+  opt.cffNest = options.cffNest !== undefined ? Number(options.cffNest) : 1;
+  if (!Number.isFinite(opt.cffNest)) opt.cffNest = 1;
+  opt.cffNest = Math.max(0, Math.min(8, Math.floor(opt.cffNest)));
+  opt.cffCoverage = options.cffCoverage !== undefined ? Number(options.cffCoverage) : 100;
+  if (!Number.isFinite(opt.cffCoverage)) opt.cffCoverage = 100;
+  opt.cffCoverage = Math.max(0, Math.min(100, Math.floor(opt.cffCoverage)));
+  opt.cffMaxInstrs = options.cffMaxInstrs !== undefined ? Number(options.cffMaxInstrs) : 0;
+  if (!Number.isFinite(opt.cffMaxInstrs)) opt.cffMaxInstrs = 0;
+  opt.cffMaxInstrs = Math.max(0, Math.floor(opt.cffMaxInstrs));
+  let expand = options.expand !== undefined ? Number(options.expand) : (preset.expand || 0);
+  if (!Number.isFinite(expand)) expand = 0;
+  opt.expand = Math.max(0, Math.min(4 * 1024 * 1024, Math.floor(expand)));
+  opt.layers = options.layers !== undefined ? Number(options.layers) : 2;
+  if (!Number.isFinite(opt.layers)) opt.layers = 2;
+  opt.layers = Math.max(0, Math.min(6, Math.floor(opt.layers)));
   opt.pools = options.pools !== undefined ? Number(options.pools) : 3;
   if (!Number.isFinite(opt.pools)) opt.pools = 3;
   opt.pools = Math.max(1, Math.min(8, Math.floor(opt.pools)));
@@ -1280,6 +1615,8 @@ function obfuscate(source, options = {}) {
   const seedStr = options.seed != null ? String(options.seed) : crypto.randomBytes(8).toString('hex');
   const seedRng = () => makeRng(hashString(seedStr + ':relaph'));
   let ast = Parser.fromSource(source).parseChunk();
+  const macroResult = expandMacros(ast, source, seedRng());
+  ast = macroResult.ast;
   ast = transformTree(ast, seedRng(), opt);
   if (opt.outline) ast = outlineChunk(ast);
 
@@ -1288,9 +1625,6 @@ function obfuscate(source, options = {}) {
 
   const rng = seedRng();
   const protos = new Compiler({ rng, junk: opt.junk, capturedByProto, collecting: false }).compile(ast);
-  if (options.watermark != null && String(options.watermark).length > 0) {
-    protos[0].consts.push('relaph-wm:' + String(options.watermark));
-  }
 
   mbaPass(protos, rng);
   const globals = collectGlobals(protos, opt.antiDebug, opt.strictAntiDebug);
@@ -1299,12 +1633,66 @@ function obfuscate(source, options = {}) {
   for (const proto of protos) proto.vmId = randInt(rng, opt.vms);
   applySlotOffsets(protos, rng, vmSalts);
   if (opt.flatten) {
-    for (const proto of protos) flattenProto(proto, rng);
+    for (const proto of protos) {
+      if (opt.cffMaxInstrs > 0 && proto.code.length > opt.cffMaxInstrs) continue;
+      if (opt.cffCoverage < 100 && randInt(rng, 100) >= opt.cffCoverage) continue;
+      flattenProto(proto, rng, opt.cffNest);
+    }
   }
   for (const proto of protos) shuffleConstants(proto, rng);
   const shuffled = shuffleProtos(protos, rng);
   const finalProtos = shuffled.protos;
   const mainId = shuffled.mainId;
+  const usedFnIds = new Set(finalProtos.map((p) => p.fnId));
+  const decoyCountBefore = finalProtos.length;
+  let remainingExpand = opt.expand;
+  while (remainingExpand > 0) {
+    const size = Math.min(remainingExpand, 2048 + randInt(rng, 4096));
+    const rawBytes = new Array(size);
+    for (let i = 0; i < size; i++) rawBytes[i] = randInt(rng, 256);
+    let fid;
+    do {
+      fid = 1 + randInt(rng, 0x3ffffffe);
+    } while (usedFnIds.has(fid));
+    usedFnIds.add(fid);
+    const nins = 1 + randInt(rng, 4096);
+    const flat = randInt(rng, 2);
+    const upvals = [];
+    const nup = randInt(rng, 4);
+    for (let j = 0; j < nup; j++) upvals.push({ kind: randInt(rng, 2), idx: randInt(rng, 64) });
+    const btab = [];
+    const nbtab = 1 + randInt(rng, 8);
+    for (let j = 0; j < nbtab; j++) btab.push({ state: randInt(rng, 0x3fffffff), toff: 1 + randInt(rng, nins) });
+    const consts = [];
+    const nconst = randInt(rng, 3);
+    for (let j = 0; j < nconst; j++) {
+      const bytes = [];
+      for (let k = 0; k < 8; k++) bytes.push(randInt(rng, 256));
+      const p1 = 1 + randInt(rng, opt.pools);
+      let p2 = 1 + randInt(rng, opt.pools);
+      if (opt.pools > 1 && p2 === p1) p2 = 1 + (p2 % opt.pools);
+      consts.push({ p1, p2, key: randInt(rng, 256), split: 1 + randInt(rng, 7), bytes });
+    }
+    finalProtos.push({
+      decoy: true,
+      fnId: fid,
+      vmId: randInt(rng, opt.vms),
+      maxLocals: 1 + randInt(rng, 32),
+      slotOffset: randInt(rng, 64),
+      nparams: randInt(rng, 4),
+      isVararg: randInt(rng, 2) === 1,
+      flat,
+      entryState: flat ? 1 + randInt(rng, 0x3ffffffe) : 0,
+      stateKey: flat ? 1 + randInt(rng, 0x3ffffffe) : 0,
+      upvals,
+      btab,
+      consts,
+      rawBytes,
+      nins,
+    });
+    remainingExpand -= size;
+  }
+  const decoyProtos = finalProtos.length - decoyCountBefore;
 
   const opMaps = [];
   const encParams = [];
@@ -1325,10 +1713,12 @@ function obfuscate(source, options = {}) {
   const rand32 = () => Math.floor(rng() * 0x100000000) >>> 0;
   const seed1 = rand32();
   const seed2 = rand32();
-  const blob = serializeBlob(finalProtos, opMaps, mainId, seed1, seed2, opt.pools, rng, encParams);
-  const inner = rc4Bytes(blob, seed1);
-  const outer = rc4Bytes(inner, seed2);
+  const blob = serializeBlob(finalProtos, opMaps, mainId, seed1, seed2, opt.pools, rng, encParams, options.watermark);
+  const inner = chacha20Bytes(blob, seed1);
+  const outer = chacha20Bytes(inner, seed2);
   const chk = checksumBytes(outer, seed2);
+  const hmacKey = deriveHmacKey(seed1, seed2, chk);
+  const hmacTags = hmacBlockTags(outer, hmacKey, 4096);
   const words = packWords(outer);
 
   const code = buildRuntime({
@@ -1344,9 +1734,13 @@ function obfuscate(source, options = {}) {
     strictAntiDebug: opt.strictAntiDebug,
     globals,
     trapMode: opt.trap,
+    vmSharding: opt.vmSharding,
+    hmacTags,
+    numberObfuscation: opt.numberObfuscation,
   });
 
-  const outCode = HEADER + (opt.minify ? minifyLua(code) : code);
+  const wrapped = opt.layers > 0 ? wrapLayers(code, opt.layers, rng) : code;
+  const outCode = HEADER + (opt.minify ? minifyLua(wrapped) : wrapped);
 
   return {
     code: outCode,
@@ -1354,12 +1748,20 @@ function obfuscate(source, options = {}) {
     options: opt,
     stats: {
       protos: finalProtos.length,
-      instructions: finalProtos.reduce((s, p) => s + p.code.length, 0),
+      instructions: finalProtos.reduce((s, p) => s + (p.code ? p.code.length : 0), 0),
       blobBytes: blob.length,
       outputBytes: Buffer.byteLength(outCode, 'utf8'),
       vms: opt.vms,
       flattened: opt.flatten,
       globals: globals.entries.length,
+      macros: macroResult.count,
+      vmSharding: opt.vmSharding,
+      cffNest: opt.cffNest,
+      cffCoverage: opt.cffCoverage,
+      cffMaxInstrs: opt.cffMaxInstrs,
+      decoyProtos,
+      expand: opt.expand,
+      layers: opt.layers,
     },
   };
 }

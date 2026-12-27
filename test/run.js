@@ -107,6 +107,8 @@ if (!only) {
   metaChecks.push(['deterministic build', a.code === b.code]);
   metaChecks.push(['different seeds differ', a.code !== c.code]);
   metaChecks.push(['watermark hidden', !a.code.includes('wm-secret-123')]);
+  const tiny = obfuscate('print("hi")', { seed: 'meta-size', preset: 'max' });
+  metaChecks.push(['tiny input expands past 500 KB', tiny.stats.outputBytes > 500 * 1024 && tiny.stats.decoyProtos > 0 && tiny.stats.layers === 2]);
 
   let tampered = null;
   const dataLine = /([A-Za-z_][A-Za-z0-9_]*\[\d+\]=\{)(\d+)/;
@@ -125,6 +127,34 @@ if (!only) {
   metaChecks.push(['tamper rejected', tamperRejected]);
 
   const orig01 = runLuau(path.join(samplesDir, '01_basic.luau'));
+  const sharded = obfuscate(src, { seed: 'meta-shard', preset: 'max', vmSharding: true, cffNest: 2, cffCoverage: 70, cffMaxInstrs: 400 });
+  const shardPath = path.join(outDir, 'shard.obf.luau');
+  fs.writeFileSync(shardPath, Buffer.from(sharded.code, 'latin1'));
+  const shardRes = runLuau(shardPath);
+  metaChecks.push(['vm sharding and cff tuning run', shardRes.status === 0 && shardRes.stdout === orig01.stdout]);
+
+  const macroSrc = [
+    'if not RPH_OBFUSCATED then',
+    '  RPH_ENCRYPT = function(x) return x end',
+    '  RPH_ENCNUM = function(x) return x end',
+    '  RPH_ENCBUF = function(x) return buffer.fromstring(x) end',
+    '  RPH_CRASH = function() end',
+    '  RPH_LINE = 0',
+    'end',
+    'local s = RPH_ENCRYPT("meta-secret-string")',
+    'local n = RPH_ENCNUM(123.5)',
+    'local b = RPH_ENCBUF("meta-secret-buffer")',
+    'print("M", s, n, buffer.tostring(b), RPH_LINE)',
+    'if false then RPH_CRASH() end',
+  ].join('\n') + '\n';
+  const macroRes = obfuscate(macroSrc, { seed: 'meta-macro', preset: 'max' });
+  const macroPath = path.join(outDir, 'macro.obf.luau');
+  fs.writeFileSync(macroPath, Buffer.from(macroRes.code, 'latin1'));
+  const macroRun = runLuau(macroPath);
+  const macroOutOk = macroRun.status === 0 && macroRun.stdout.includes('M\tmeta-secret-string\t123.5\tmeta-secret-buffer\t11');
+  const macroHidden = !macroRes.code.includes('meta-secret-string') && !macroRes.code.includes('meta-secret-buffer');
+  metaChecks.push(['compile-time macros run and hide literals', macroOutOk && macroHidden]);
+
   const guarded = obfuscate(src, { seed: 'meta-guard', preset: 'max' });
   const guardedStrict = obfuscate(src, { seed: 'meta-strict', preset: 'max', strictAntiDebug: true });
 

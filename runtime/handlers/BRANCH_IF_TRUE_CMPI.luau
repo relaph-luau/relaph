@@ -9,4 +9,4 @@ elseif sub == 2 then r = a > b
 elseif sub == 3 then r = a >= b
 elseif sub == 4 then r = a == b
 else r = a ~= b end
-if r then state = t end
+if r then state = BX(t, skey) end

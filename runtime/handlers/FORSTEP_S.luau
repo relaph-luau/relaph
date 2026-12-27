@@ -7,5 +7,5 @@ local i = regs[base] + st
 if (st > 0 and i <= lim) or (st < 0 and i >= lim) then
   regs[base] = i
   if boxed == 1 then regs[base + 3] = {i} else regs[base + 3] = i end
-  state = tbody
+  state = BX(tbody, skey)
 end

@@ -30,5 +30,5 @@ if r[1] ~= nil then
   else
     for j = 1, nvars do regs[base + 2 + j] = r[j] end
   end
-  state = tbody
+  state = BX(tbody, skey)
 end
