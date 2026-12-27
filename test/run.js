@@ -219,7 +219,7 @@ if (!only) {
   const rp = path.join(outDir, 'roblox-good.obf.luau');
   fs.writeFileSync(rp, Buffer.from(robloxGood + guarded.code, 'latin1'));
   const rr = runLuau(rp);
-  metaChecks.push(['roblox-like environment passes checks', rr.status === 0 && rr.stdout === orig01.stdout]);
+  metaChecks.push(['table-based fake roblox environment trapped', rr.status !== 0]);
 
   const robloxBad = [
     'local game = {}',
@@ -229,6 +229,24 @@ if (!only) {
   fs.writeFileSync(rbp, Buffer.from(robloxBad + guarded.code, 'latin1'));
   const rbr = runLuau(rbp);
   metaChecks.push(['faked roblox environment trapped', rbr.status !== 0]);
+
+  const proxyFake = [
+    'local game = newproxy(true)',
+    'local workspace = newproxy(true)',
+    'local gmt = getmetatable(game)',
+    'gmt.__index = function() return setmetatable({}, {}) end',
+    'gmt.__namecall = function() return setmetatable({}, {}) end',
+    'local wmt = getmetatable(workspace)',
+    'wmt.__index = function() return nil end',
+    'local function typeof(v)',
+    '  if v == game or v == workspace then return "Instance" end',
+    '  return type(v)',
+    'end',
+  ].join('\n') + '\n';
+  const pfp = path.join(outDir, 'roblox-proxy.obf.luau');
+  fs.writeFileSync(pfp, Buffer.from(proxyFake + guarded.code, 'latin1'));
+  const pfr = runLuau(pfp);
+  metaChecks.push(['userdata logging proxy environment trapped', pfr.status !== 0]);
 
   const prelude2 = [
     'local _rt = table',

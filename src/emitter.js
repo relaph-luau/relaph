@@ -10,7 +10,7 @@ const { flattenProto } = require('./flatten');
 const { expandMacros } = require('./macros');
 
 const HEADER = `--[[
-This script was obfuscated with RELAPH v1.2.2, a free open-source luau obfuscator under MIT License. Support the volunteers who build Relaph in their free time by starring the repository: https://github.com/relaph-luau/relaph/
+This script was obfuscated with RELAPH v1.2.3, a free open-source luau obfuscator under MIT License. Support the volunteers who build Relaph in their free time by starring the repository: https://github.com/relaph-luau/relaph/
 #####################################################################
 #####################################################################
 #####################################################################
@@ -149,7 +149,9 @@ const MANGLE_NAMES = [
   'stateKey', 'skey', 'exec', 'BA', 'BRR', 'M32', 'SHAK', 'SHAH', 'SHAC', 'SHAPAD', 'HMACBLK',
   'HMAC', 'ipad', 'opad', 'keyb', 'ks', 'okh', 'nblk', 'blen', 'seed2o', 'S0', 'S1', 'ch',
   'maj', 't1', 't2', 'full', 'rem', 'tail', 'tail2', 'padLen', 'H', 'H2', 'dig', 's0', 's1',
-  'LIVE', 'pc2',
+  'LIVE', 'pc2', 'lprobe', 'dmt', 'lsrc', 'lline', 'lname', 'probeInst', 'np', 'ud', 'um',
+  'okp', 'oks', 'gm', 'ws', 'okg', 'gws', 'svc', 'okp2', 'players', 'env', 'emt', 'dbg2',
+  'okp3', 'players2',
 ];
 
 const PRESETS = {
@@ -616,7 +618,7 @@ function collectGlobals(protos, antiDebug, strict) {
   }
   const special = {};
   if (antiDebug) {
-    for (const name of ['pcall', 'select', 'xpcall', 'rawequal', 'rawset', 'typeof', 'game', 'workspace', 'coroutine']) {
+    for (const name of ['pcall', 'select', 'xpcall', 'rawequal', 'rawset', 'typeof', 'game', 'workspace', 'coroutine', 'newproxy']) {
       intern(name, false);
     }
     if (strict) {
@@ -821,7 +823,10 @@ function buildAntiDebug(globals, trapMode, strict) {
   lines.push(`  if TY(pc) ~= "function" then ${fail} end`);
   if (strict) {
     lines.push(`  local dbg = ${g('debug')}`);
+    lines.push('  local function lprobe() return 1 end');
     lines.push('  if TY(dbg) == "table" then');
+    lines.push('    local dmt = GETMT(dbg)');
+    lines.push(`    if TY(dmt) == "table" and (RAWGET(dmt, "__index") ~= nil or RAWGET(dmt, "__newindex") ~= nil) then ${fail} end`);
     lines.push(`    if ${DEBUG_SUSPECTS.map((s) => `dbg.${s} ~= nil`).join(' or ')} then ${fail} end`);
     lines.push('    if TY(dbg.info) == "function" then');
     const cChecks = [
@@ -862,6 +867,11 @@ function buildAntiDebug(globals, trapMode, strict) {
     lines.push(`      if not okd or fd ~= d1 then ${fail} end`);
     lines.push(`      local tf0 = ${g('typeof')}`);
     lines.push(`      if tf0 ~= nil and dbg.info(tf0, "s") ~= "[C]" then ${fail} end`);
+    lines.push('      local lsrc = dbg.info(lprobe, "s")');
+    lines.push('      local lline = dbg.info(lprobe, "l")');
+    lines.push('      local lname = dbg.info(lprobe, "n")');
+    lines.push(`      if TY(lsrc) ~= "string" or lsrc == "[C]" or TY(lline) ~= "number" or lline < 1 or TY(lname) ~= "string" then ${fail} end`);
+    lines.push(`      if dbg.info(lprobe, "f") ~= lprobe or dbg.info(dbg.info, "l") ~= -1 then ${fail} end`);
     lines.push('    end');
     lines.push('  end');
   }
@@ -912,29 +922,60 @@ function buildAntiDebug(globals, trapMode, strict) {
     lines.push('  if gf ~= nil then');
     lines.push(`    if TY(gf) ~= "function" then ${fail} end`);
     lines.push('    local function gtest() return 1 end');
-    lines.push(`    if TY(gf(gtest)) ~= "table" then ${fail} end`);
+    lines.push('    local env = gf(gtest)');
+    lines.push(`    if TY(env) ~= "table" then ${fail} end`);
+    lines.push('    local emt = GETMT(env)');
+    lines.push(`    if TY(emt) == "table" and (TY(RAWGET(emt, "__index")) == "function" or RAWGET(emt, "__newindex") ~= nil or RAWGET(emt, "__call") ~= nil) then ${fail} end`);
     lines.push('  end');
   }
   lines.push(`  local tf = ${g('typeof')}`);
   lines.push('  if tf ~= nil then');
   lines.push(`    if TY(tf) ~= "function" then ${fail} end`);
+  lines.push('    local probeInst = SMETA({}, {__roblox = true})');
+  lines.push(`    if tf(probeInst) == "Instance" then ${fail} end`);
+  lines.push('    local np = ' + g('newproxy'));
+  lines.push('    if TY(np) == "function" then');
+  lines.push('      local okp, ud = pc(function() return np(true) end)');
+  lines.push('      if okp and ud ~= nil then');
+  lines.push(`        if tf(ud) == "Instance" then ${fail} end`);
+  lines.push('        local um = GETMT(ud)');
+  lines.push('        if TY(um) == "table" then');
+  lines.push('          local oks = pc(function() um.__index = function() return nil end end)');
+  lines.push(`          if oks and tf(ud) == "Instance" then ${fail} end`);
+  lines.push('        end');
+  lines.push('      end');
+  lines.push('    end');
   lines.push(`    local gm = ${g('game')}`);
-  lines.push(`    if gm ~= nil and tf(gm) ~= "Instance" then ${fail} end`);
   lines.push(`    local ws = ${g('workspace')}`);
-  lines.push(`    if ws ~= nil and tf(ws) ~= "Instance" then ${fail} end`);
+  lines.push(`    if (gm == nil) ~= (ws == nil) then ${fail} end`);
+  lines.push(`    if gm ~= nil and (tf(gm) ~= "Instance" or TY(gm) ~= "userdata") then ${fail} end`);
+  lines.push(`    if ws ~= nil and (tf(ws) ~= "Instance" or TY(ws) ~= "userdata") then ${fail} end`);
+  lines.push('    if gm ~= nil and ws ~= nil then');
+  lines.push('      local okg, gws = pc(function() return gm.Workspace end)');
+  lines.push(`      if not okg or not RAEQUAL(gws, ws) then ${fail} end`);
+  lines.push('      local oks, svc = pc(function() return gm:GetService("Workspace") end)');
+  lines.push(`      if not oks or not RAEQUAL(svc, ws) then ${fail} end`);
+  lines.push('      local okp2, players = pc(function() return gm:GetService("Players") end)');
+  lines.push(`      if not okp2 or players == nil or TY(players) ~= "userdata" or tf(players) ~= "Instance" then ${fail} end`);
+  lines.push('      local okp3, players2 = pc(function() return gm.Players end)');
+  lines.push(`      if not okp3 or not RAEQUAL(players, players2) then ${fail} end`);
+  lines.push('    end');
   lines.push('  end');
   if (strict) {
     for (const name of EXPLOIT_GLOBALS) {
       lines.push(`  if ${g(name)} ~= nil then ${fail} end`);
     }
     lines.push('  LIVE = function()');
-    lines.push(`    local dbg = ${g('debug')}`);
-    lines.push('    if TY(dbg) == "table" then');
-    lines.push(`      if dbg.sethook ~= nil or dbg.gethook ~= nil or dbg.getinfo ~= nil then ${fail} end`);
-    lines.push(`      if TY(dbg.info) == "function" and dbg.info(pc, "s") ~= "[C]" then ${fail} end`);
+    lines.push(`    local dbg2 = ${g('debug')}`);
+    lines.push(`    if dbg2 ~= dbg then ${fail} end`);
+    lines.push('    if TY(dbg2) == "table" then');
+    lines.push(`      if dbg2.sethook ~= nil or dbg2.gethook ~= nil or dbg2.getinfo ~= nil then ${fail} end`);
+    lines.push('      if TY(dbg2.info) == "function" then');
+    lines.push(`        if dbg2.info(pc, "s") ~= "[C]" or dbg2.info(lprobe, "s") == "[C]" or dbg2.info(lprobe, "l") < 1 or dbg2.info(dbg2.info, "l") ~= -1 then ${fail} end`);
+    lines.push('      end');
     lines.push('    end');
     lines.push(`    local pc2 = ${g('pcall')}`);
-    lines.push(`    if TY(pc2) ~= "function" or TY(UNPACK) ~= "function" or TY(PACK) ~= "function" then ${fail} end`);
+    lines.push(`    if TY(pc2) ~= "function" or pc2 ~= pc or TY(UNPACK) ~= "function" or TY(PACK) ~= "function" then ${fail} end`);
     lines.push(`    if ${g('getgenv')} ~= nil then ${fail} end`);
     lines.push('  end');
   }
